@@ -66,8 +66,8 @@ export const PROJECTS = [
     },
     run: { cmd: 'dotnet', args: ['run', '--project', 'Kirara_Server-API.AppHost'] },
     specs: 'Kirara_Server-API.slnx',
-    docs: ['docs/技术栈文档'],
-    techDocs: 'docs/技术栈文档',
+    docs: ['docs/服务端后端系统技术栈.md', 'docs/Kirara Server API 完整文档.md'],
+    techDocs: 'docs/服务端后端系统技术栈.md',
     constraints: [
       '统一响应格式 ApiResponse<T>：{ success, data, timestamp } / { success, error, timestamp }',
       '客户端接入遵循「新建 Remote*Service 实现 I*Service + DI 替换注册」，无需改 ViewModel/UI',

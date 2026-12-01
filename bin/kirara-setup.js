@@ -234,17 +234,20 @@ export async function liveMcpHandshake(workspaceRoot, timeoutMs = 10000) {
               'kirara_start',
               'kirara_build',
               'kirara_docsync',
+              'kirara_release_notes',
               'kirara_handoff_pickup',
               'kirara_handoff_submit_receipt',
               'kirara_handoff_status',
               'kirara_delegate_dsh',
             ];
             const missingTools = required.filter((n) => !names.includes(n));
+            const forbiddenExposed = names.includes('kirara_release');
             finish({
-              ok: invalidLines.length === 0 && missingTools.length === 0,
+              ok: invalidLines.length === 0 && missingTools.length === 0 && !forbiddenExposed,
               toolCount: tools.length,
               tools: names,
               missingTools,
+              forbiddenExposed,
               invalidLines,
               stderr: stderrBuf.trim(),
             });
@@ -342,7 +345,7 @@ export async function runDoctor(cliArgs, log = console.log) {
     status: hs.ok ? 'pass' : 'fail',
     detail: hs.ok
       ? `initialize + tools/list ok (${hs.toolCount} tools, clean stdout)`
-      : `failed: ${hs.error || 'missing=' + (hs.missingTools || []).join(',') + ' invalidStdout=' + (hs.invalidLines || []).length}`,
+      : `failed: ${hs.error || 'missing=' + (hs.missingTools || []).join(',') + ' forbiddenExposed=' + Boolean(hs.forbiddenExposed) + ' invalidStdout=' + (hs.invalidLines || []).length}`,
   });
 
   // 5. DSH & Headless Profiles + Model/Credential readiness

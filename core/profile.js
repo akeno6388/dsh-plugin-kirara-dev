@@ -2,13 +2,30 @@
  * Project profile and dead-link self-check (supports single-repo checkouts).
  */
 
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { docsForProject } from './docs.js';
 import { PROJECTS, SAFETY_RULES, buildLineFor, iosPlan, projectDir } from './projects.js';
+import { resolveWorkspaceRoot } from './workspace.js';
+
+const CHAPTER_FILE_RE = /^(\d{1,3})-(.+)\.md$/i;
+
+function hasValidChapterFiles(dirAbs) {
+  try {
+    return readdirSync(dirAbs, { withFileTypes: true }).some((e) => {
+      if (!e.isFile()) return false;
+      const m = CHAPTER_FILE_RE.exec(e.name);
+      if (!m) return false;
+      const num = Number(m[1]);
+      return num >= 1 && num < 90;
+    });
+  } catch {
+    return false;
+  }
+}
 
 export function executeProfile(args = {}, opts = {}) {
-  const base = opts.workspaceRoot;
+  const base = resolveWorkspaceRoot(opts);
   const platform = opts.platform || process.platform;
   const wanted = args.project
     ? PROJECTS.filter((p) => p.key === args.project)
@@ -22,8 +39,21 @@ export function executeProfile(args = {}, opts = {}) {
     const dir = projectDir(base, p);
     if (!existsSync(dir)) continue; // Single-repo fallback: uncloned repos don't trigger doc dead-link false alarms
     for (const rel of [...new Set([...(p.docs ?? []), ...(p.techDocs ? [p.techDocs] : [])])]) {
-      if (!rel || existsSync(join(dir, rel))) continue;
-      if (!docIssues.includes(rel)) docIssues.push(rel);
+      if (!rel) continue;
+      const full = join(dir, rel);
+      let issue = '';
+      try {
+        const st = statSync(full);
+        if (st.isDirectory() && !hasValidChapterFiles(full)) {
+          issue = `${p.key}: ${rel}（空目录或无有效章节）`;
+        } else if (!st.isFile() && !st.isDirectory()) {
+          issue = `${p.key}: ${rel}`;
+        }
+      } catch {
+        issue = `${p.key}: ${rel}`;
+      }
+      if (!issue) continue;
+      if (!docIssues.includes(issue)) docIssues.push(issue);
       if (docIssues.length >= 6) break;
     }
   }

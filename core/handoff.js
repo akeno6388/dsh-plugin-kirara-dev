@@ -801,6 +801,191 @@ export function executeHandoffSubmitReceipt(args = {}, opts = {}) {
   };
 }
 
+export function renderHandoffReportMarkdown({
+  runId,
+  meta,
+  reportValue,
+  verification,
+  openIssues = [],
+  verifyMode = 'off',
+  closedAt = '',
+  parsedFrom = 'bare',
+  fromReceiptFile = false,
+  extraNotes = '',
+  nextStep = '',
+}) {
+  const v = reportValue || {};
+  const ver = verification || v.verification || {};
+  const projects = Array.isArray(meta?.projects) && meta.projects.length ? meta.projects.join(', ') : '(未记录)';
+  const mode = meta?.mode || '(未记录)';
+  const openedOn = meta?.openedOn || '(未知)';
+  const executedOn = ver.executedOn || v.executedOn || meta?.executedOn || '(未知)';
+  const verifiedOn = ver.verifiedOn || process.platform;
+  const sourceLabel = fromReceiptFile ? `${parsedFrom} (receipt.json)` : parsedFrom;
+
+  const lines = [
+    `# 外协收尾报告 · ${runId}`,
+    '',
+    '## 基本信息',
+    '',
+    '| 字段 | 值 |',
+    '| --- | --- |',
+    `| 状态 (\`status\`) | \`${v.status || 'unknown'}\` |`,
+    `| 涉及端 (\`projects\`) | ${projects} |`,
+    `| 模式 (\`mode\`) | \`${mode}\` |`,
+    `| 打开平台 (\`openedOn\`) | \`${openedOn}\` |`,
+    `| 执行平台 (\`executedOn\`) | \`${executedOn}\` |`,
+    `| 校验平台 (\`verifiedOn\`) | \`${verifiedOn}\` |`,
+    `| 收尾时间 (\`closedAt\`) | ${closedAt || '(未记录)'} |`,
+    `| 回执来源 (\`parsedFrom\`) | \`${sourceLabel}\` |`,
+    '',
+    '## 执行摘要',
+    '',
+    v.summary || '（无摘要）',
+  ];
+
+  if (v.blockedBy) {
+    lines.push('', `> **阻塞原因 (\`blockedBy\`)**：${v.blockedBy}`);
+  }
+
+  lines.push('', '## 改动文件', '');
+  const changed = Array.isArray(v.changed) ? v.changed : [];
+  const statFiles = Array.isArray(ver.dshStat?.files) ? ver.dshStat.files : null;
+  if (changed.length === 0) {
+    lines.push('无文件改动。');
+  } else {
+    for (const c of changed) {
+      const statMatch = statFiles?.find((f) => f.file === c.file);
+      const statTag = statMatch
+        ? statMatch.outside
+          ? ' [越界路径]'
+          : statMatch.exists
+            ? ' [已存在]'
+            : ' [缺失]'
+        : '';
+      lines.push(`- \`${c.file}\`${statTag}${c.why ? ` — ${c.why}` : ''}`);
+    }
+  }
+
+  lines.push('', '## 构建与校验结果', '');
+  lines.push(`- **回执自述构建 (\`build\`)**：\`${ver.build || 'skipped'}\``);
+  lines.push(`- **DSH 核验模式 (\`verifyBuild\`)**：\`${verifyMode}\``);
+
+  if (Array.isArray(v.commands) && v.commands.length > 0) {
+    lines.push('', '### 执行命令', '');
+    for (const cmd of v.commands) {
+      const exitLabel = cmd.exit === undefined ? 'n/a' : String(cmd.exit);
+      lines.push(`- \`${cmd.cmd}\` (exit=${exitLabel}${cmd.note ? `, ${cmd.note}` : ''})`);
+    }
+  }
+
+  if (v.buildResults && typeof v.buildResults === 'object' && Object.keys(v.buildResults).length > 0) {
+    lines.push('', '### 分端构建结果 (`buildResults`)', '');
+    for (const [k, val] of Object.entries(v.buildResults)) {
+      lines.push(`- \`${k}\`: ${typeof val === 'string' ? val : JSON.stringify(val)}`);
+    }
+  }
+
+  if (ver.dshStat) {
+    const missingFiles = ver.dshStat.changedMissing || [];
+    const missingShots = ver.dshStat.screenshotsMissing || [];
+    lines.push('', '### DSH 磁盘核验 (`dshStat`)', '');
+    lines.push(
+      `- **改动文件**：${
+        missingFiles.length ? `缺失 ${missingFiles.length} 项（${missingFiles.join(', ')}）` : `${ver.dshStat.files?.length || 0} 项均存在`
+      }`,
+    );
+    lines.push(
+      `- **截图文件**：${
+        missingShots.length ? `缺失 ${missingShots.length} 张（${missingShots.join(', ')}）` : `${ver.dshStat.screenshots?.length || 0} 张均存在`
+      }`,
+    );
+  }
+
+  if (Array.isArray(ver.dshRerun)) {
+    lines.push('', '### DSH 复跑校验 (`dshRerun`)', '');
+    if (ver.dshRerun.length === 0) {
+      lines.push('- 无可复跑的子项目。');
+    } else {
+      for (const r of ver.dshRerun) {
+        if (r.status === 'skipped_unsupported_platform' || r.skipped) {
+          const supported = Array.isArray(r.supportedPlatforms) && r.supportedPlatforms.length
+            ? r.supportedPlatforms.join(', ')
+            : '其他平台';
+          lines.push(
+            `- \`${r.project}\`：\`skipped_unsupported_platform\`（当前宿主机 \`${r.hostPlatform || process.platform}\` 不支持，仅支持 \`${supported}\`）`,
+          );
+        } else {
+          const sec = ((r.durationMs || 0) / 1000).toFixed(1);
+          lines.push(
+            `- \`${r.project}\`：${r.ok ? '通过' : '失败'}（${sec}s${r.exitCode == null ? '' : `, exit=${r.exitCode}`}） — \`${r.command}\``,
+          );
+        }
+      }
+    }
+    if (ver.dshRerunNote) lines.push(`- **说明**：${ver.dshRerunNote}`);
+    if (Array.isArray(ver.dshRerunMismatch) && ver.dshRerunMismatch.length > 0) {
+      lines.push(`- **不一致告警**：${ver.dshRerunMismatch.join('；')}`);
+    }
+  }
+
+  lines.push('', '## 视觉环与验收核验', '');
+  lines.push(`- **视觉环状态 (\`uiLoop\`)**：\`${ver.uiLoop || 'n/a'}\``);
+  const shots = Array.isArray(v.screenshots) ? v.screenshots : [];
+  const okShots = shots.filter((s) => s.exists).length;
+  lines.push(`- **截图核验**：${okShots}/${shots.length} 张存在`);
+  for (const s of shots) {
+    const stateLabel = s.outside ? '越界路径' : s.exists ? '存在' : '缺失';
+    const metaParts = [s.state, s.note].filter(Boolean);
+    lines.push(`  - \`${s.path}\` [${stateLabel}]${metaParts.length ? `（${metaParts.join(' · ')}）` : ''}`);
+  }
+  const missingScreenshots = Array.isArray(v.missingScreenshots) ? v.missingScreenshots : [];
+  if (missingScreenshots.length > 0) {
+    lines.push('', `> **缺失截图提示**：以下 ${missingScreenshots.length} 张截图在 \`shots/\` 下未找到：${missingScreenshots.map((p) => `\`${p}\``).join('、')}`);
+  }
+
+  const acceptance = Array.isArray(ver.acceptance) ? ver.acceptance : [];
+  lines.push('', '### 验收项', '');
+  if (acceptance.length === 0) {
+    lines.push('无。');
+  } else {
+    for (const a of acceptance) {
+      lines.push(`- ${a.item}：**${a.result || 'unknown'}**${a.evidence ? `（证据：\`${a.evidence}\`）` : ''}`);
+    }
+  }
+
+  if (Array.isArray(v.docsHint) && v.docsHint.length > 0) {
+    lines.push('', '## 文档同步提示', '');
+    for (const h of v.docsHint) lines.push(`- ${h}`);
+  }
+
+  if (extraNotes) {
+    lines.push('', '## 原始附注', '', extraNotes);
+  }
+
+  lines.push('', '## 遗留风险与后续建议', '');
+  const risks = Array.isArray(v.risks) ? v.risks : [];
+  if (risks.length === 0 && openIssues.length === 0) {
+    lines.push('无遗留风险或未决问题。');
+  } else {
+    if (risks.length > 0) {
+      lines.push('### 遗留风险 (`risks`)', '');
+      for (const r of risks) lines.push(`- ${r}`);
+      lines.push('');
+    }
+    if (openIssues.length > 0) {
+      lines.push('### 未决问题 (`openIssues`)', '');
+      for (const issue of openIssues) lines.push(`- ${issue}`);
+      lines.push('');
+    }
+  }
+  if (nextStep) {
+    lines.push(`**下一步**：${nextStep}`);
+  }
+
+  return normalizeLf(`${lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`);
+}
+
 export async function executeHandoffClose(args, opts = {}) {
   const base = resolveWorkspaceRoot(opts);
   const dirRoot = handoffRoot(base, opts);
@@ -853,10 +1038,12 @@ export async function executeHandoffClose(args, opts = {}) {
   }
 
   let report = String(args.report || '');
+  let fromReceiptFile = false;
   const receiptPath = join(dir, 'receipt.json');
   if (!report.trim()) {
     if (existsSync(receiptPath)) {
       report = readFileSync(receiptPath, 'utf8');
+      fromReceiptFile = true;
     } else {
       return {
         ok: false,
@@ -918,36 +1105,8 @@ export async function executeHandoffClose(args, opts = {}) {
   };
 
   const stamp = handoffStamp();
-  atomicWriteFile(reportPath, normalizeLf(report.endsWith('\n') ? report : `${report}\n`));
-  atomicWriteJson(reportJsonPath, {
-    schemaVersion: 1,
-    closedAt: stamp.display,
-    parsedFrom: checked.shape,
-    ...v,
-    verification,
-  });
-
-  if (meta) {
-    atomicWriteJson(metaPath, {
-      ...meta,
-      status: 'closed',
-      closedAt: stamp.iso,
-      ...(executedOn ? { executedOn } : {}),
-    });
-  }
-  if (!latest || latest.runId === runId || latest.id === runId) {
-    updateLatestJson(dirRoot, base, {
-      runId,
-      dir,
-      status: 'closed',
-      openedOn: meta?.openedOn,
-      executedOn,
-      updatedAt: stamp.iso,
-    });
-  }
-
-  const changedFiles = v.changed.map((c) => c.file);
   const openIssues = [...v.openIssues, ...verifyIssues];
+  const changedFiles = v.changed.map((c) => c.file);
   const nextStep =
     (verifyIssues.length ? `⚠️ ${verifyIssues.join('；')}。` : '') +
     (v.status === 'done'
@@ -962,6 +1121,57 @@ export async function executeHandoffClose(args, opts = {}) {
       ? `截图缺失 ${v.missingScreenshots.length} 张（${v.missingScreenshots.slice(0, 3).join(', ')}），视觉证据不完整。`
       : '') +
     CLOSE_PROMPT;
+
+  const extraNotes =
+    checked.shape === 'fenced'
+      ? report.replace(/```(?:json)?\s*[\s\S]*?```/i, '').trim()
+      : '';
+  const reportMarkdown = renderHandoffReportMarkdown({
+    runId,
+    meta,
+    reportValue: v,
+    verification,
+    openIssues,
+    verifyMode,
+    closedAt: stamp.display,
+    parsedFrom: checked.shape,
+    fromReceiptFile,
+    extraNotes,
+    nextStep,
+  });
+
+  atomicWriteFile(reportPath, reportMarkdown);
+  atomicWriteJson(reportJsonPath, {
+    schemaVersion: 1,
+    closedAt: stamp.display,
+    parsedFrom: checked.shape,
+    ...v,
+    verification,
+  });
+
+  if (meta) {
+    atomicWriteJson(metaPath, {
+      ...meta,
+      status: 'closed',
+      closedAt: stamp.iso,
+      ...(executedOn ? { executedOn } : {}),
+      files: {
+        ...(meta.files && typeof meta.files === 'object' ? meta.files : {}),
+        reportJson: handoffMetaPath(base, reportJsonPath),
+        reportMd: handoffMetaPath(base, reportPath),
+      },
+    });
+  }
+  if (!latest || latest.runId === runId || latest.id === runId) {
+    updateLatestJson(dirRoot, base, {
+      runId,
+      dir,
+      status: 'closed',
+      openedOn: meta?.openedOn,
+      executedOn,
+      updatedAt: stamp.iso,
+    });
+  }
 
   return {
     ok: true,

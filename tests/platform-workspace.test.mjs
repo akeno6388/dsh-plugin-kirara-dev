@@ -114,6 +114,37 @@ describe('core/workspace', () => {
     assert.equal(desktop.checkoutStatus, 'not_checked_out');
   });
 
+  it('validates chapter doc dirs without false alarms and attributes real docIssues by project', () => {
+    const ws = makeTemp('kirara-prof-docs-');
+    // Healthy desktop chapter dir
+    mkdirSync(join(ws, 'Kirara_Server_Studio', 'docs', '技术栈文档'), { recursive: true });
+    writeFileSync(join(ws, 'Kirara_Server_Studio', 'docs', '技术栈文档', '01-总览.md'), '# 01 总览\n', 'utf8');
+    writeFileSync(join(ws, 'Kirara_Server_Studio', 'docs', '技术栈文档', '02-架构.md'), '# 02 架构\n', 'utf8');
+    // Healthy api markdown files
+    mkdirSync(join(ws, 'Kirara_Server-API', 'docs'), { recursive: true });
+    writeFileSync(join(ws, 'Kirara_Server-API', 'docs', '服务端后端系统技术栈.md'), '# API\n', 'utf8');
+    writeFileSync(join(ws, 'Kirara_Server-API', 'docs', 'Kirara Server API 完整文档.md'), '# API Full\n', 'utf8');
+    // Healthy media chapter dir + READMEs
+    mkdirSync(join(ws, 'Kirara_Media', 'app', 'docs', '技术栈文档'), { recursive: true });
+    writeFileSync(join(ws, 'Kirara_Media', 'app', 'docs', '技术栈文档', '01-总览.md'), '# 01 总览\n', 'utf8');
+    writeFileSync(join(ws, 'Kirara_Media', 'README.md'), '# Media\n', 'utf8');
+    mkdirSync(join(ws, 'Kirara_Media', 'iosApp'), { recursive: true });
+    writeFileSync(join(ws, 'Kirara_Media', 'iosApp', 'README.md'), '# iosApp\n', 'utf8');
+
+    const healthy = executeProfile({}, { workspaceRoot: ws });
+    assert.equal(healthy.docIssues, undefined);
+
+    // Missing file in media + empty chapter directory in desktop
+    rmSync(join(ws, 'Kirara_Media', 'iosApp', 'README.md'));
+    rmSync(join(ws, 'Kirara_Server_Studio', 'docs', '技术栈文档', '01-总览.md'));
+    rmSync(join(ws, 'Kirara_Server_Studio', 'docs', '技术栈文档', '02-架构.md'));
+
+    const dirty = executeProfile({}, { workspaceRoot: ws });
+    assert.ok(Array.isArray(dirty.docIssues));
+    assert.ok(dirty.docIssues.some((d) => d.startsWith('desktop: docs/技术栈文档')));
+    assert.ok(dirty.docIssues.includes('media: iosApp/README.md'));
+  });
+
   it('normalizes POSIX relative paths and blocks traversal/absolute escapes', () => {
     const root = makeTemp('kirara-rel-');
     const target = join(root, 'Kirara_Media', 'app', 'Main.kt');

@@ -11,6 +11,7 @@ import { executeDocs } from '../core/docs.js';
 import { executeStart } from '../core/route.js';
 import { executeBuild } from '../core/build.js';
 import { executeDocsync } from '../core/docsync.js';
+import { executeReleaseNotes } from '../core/release.js';
 import {
   executeHandoffPickup,
   executeHandoffSubmitReceipt,
@@ -152,6 +153,56 @@ export const MCP_TOOLS = [
     handler: (args, opts) => executeDocsync(args, opts),
   },
   {
+    name: 'kirara_release_notes',
+    description:
+      'Collect git commits since the last version tag and classify them into features / fixes / internal / ambiguous for README preparation (read-only; never packages or publishes).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: {
+          type: 'string',
+          enum: ['desktop', 'api', 'media'],
+          description: 'Which sub-project to collect release notes for.',
+        },
+        version: {
+          type: 'string',
+          description: 'Optional target version (e.g. 1.6.6). Defaults to current version bumped by project rule.',
+        },
+        from: {
+          type: 'string',
+          description: 'Optional base git ref (tag or sha). Defaults to highest merged version tag.',
+        },
+        bump: {
+          type: 'string',
+          enum: ['none', 'patch', 'minor', 'major'],
+          description: 'Optional bump rule when version is omitted (api: patch, others: none).',
+        },
+      },
+      required: ['project'],
+      additionalProperties: false,
+    },
+    handler: (args, opts) => {
+      const allowedKeys = new Set(['project', 'version', 'from', 'bump']);
+      const unknownKeys = Object.keys(args || {}).filter((k) => !allowedKeys.has(k));
+      if (unknownKeys.length > 0) {
+        return { ok: false, error: `Unknown argument(s): ${unknownKeys.join(', ')}` };
+      }
+      if (!['desktop', 'api', 'media'].includes(args?.project)) {
+        return { ok: false, error: 'Invalid or missing "project": must be one of desktop, api, media.' };
+      }
+      if (args?.bump !== undefined && !['none', 'patch', 'minor', 'major'].includes(args.bump)) {
+        return { ok: false, error: 'Invalid "bump": must be one of none, patch, minor, major.' };
+      }
+      if (args?.version !== undefined && typeof args.version !== 'string') {
+        return { ok: false, error: 'Invalid "version": must be a string.' };
+      }
+      if (args?.from !== undefined && typeof args.from !== 'string') {
+        return { ok: false, error: 'Invalid "from": must be a string.' };
+      }
+      return executeReleaseNotes(args, opts);
+    },
+  },
+  {
     name: 'kirara_handoff_pickup',
     description:
       'Scheme A: Pick up the latest status="open" DSH handoff task (reads latest.json, meta.json, prompt.md). Refuses if no open task exists.',
@@ -246,6 +297,7 @@ export function createMcpServer(initialOpts = {}) {
 
   const getOpts = () => ({
     ...initialOpts,
+    workspaceRoot: resolveWorkspaceRoot({ ...initialOpts, mcpRoots }),
     mcpRoots,
     logger,
   });

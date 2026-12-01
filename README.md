@@ -569,7 +569,7 @@ Android 侧要同样的能力，需要一台跑得起来的设备（真机开 US
 ├── brief.json    # 机读的同一份（含 targets / docHits / safety / checklist）
 ├── prompt.md     # 可直接粘贴给外部模型的那段话（约 900 字）
 ├── shots/        # 外部模型的截图写这里 —— 两边都能看到的唯一证据目录
-├── report.md     # close 时写入（回执原文）
+├── report.md     # close 时写入（人类可读的 Markdown 收尾报告）
 ├── report.json   # close 时写入（解析 + 校验后的结构）
 └── README.txt    # 一行说明：这是 DSH 与外部模型之间的交接目录
 ```
@@ -624,7 +624,7 @@ kirara_handoff({
 //   复跑失败**不会**让 close 整体失败：回执照账，差异进 openIssues / nextStep
 ```
 
-两个取舍：`stat` / `rerun` 的结果只写进 `report.json`（`report.md` 永远是回执原文，一字不改）；
+两个取舍：`stat` / `rerun` 的结果同样写入 `report.json` 与人类可读的 `report.md` 收尾报告；
 `rerun` 的构建失败只是「差异」，不是「close 失败」—— 否则「回执说构建过了但其实没过」这件事
 会因为一次异常彻底丢失。
 
@@ -946,8 +946,8 @@ media 的 iOS 侧把这条约定做得更彻底：`kirara_ui` 直接截当前屏
    - 回到 DSH 说“收尾”，`kirara_handoff(close)` 省略 `report` 参数时自动读取 `receipt.json` 并推进至 `closed`。
    - **红线**：DSH 侧绝不自动拉起 `agy` / `agy acp`，坚持文件契约 + 人类触发 `/kirara-pickup`。
 2. **方案 C（Antigravity 主控 → 直调核心 C1 + 无头委派 DSH C2）**
-   - **C1（零模型延迟）**：纯业务逻辑已抽离至不依赖 Cordis 的 `core/`，通过零依赖 stdio MCP Server（`mcp/server.js`）向 Antigravity 暴露 `kirara_profile`、`kirara_docs`、`kirara_start`、`kirara_build`、`kirara_docsync`、`kirara_handoff_pickup`、`kirara_handoff_submit_receipt`、`kirara_handoff_status`。
-   - **C2（多模型委派）**：`mcp/server.js` 暴露 `kirara_delegate_dsh`，通过 stdin 安全调用 `dsh --profile <headless-ro|headless-docs>`（配套模板在 `profiles/headless-*.patch.yml` 与 `skills/kirara-dsh/SKILL.md`），内置 `KIRARA_CALLER=antigravity` 防重入锁与 `open` 交接单写者锁。
+   - **C1（零模型延迟）**：纯业务逻辑已抽离至不依赖 Cordis 的 `core/`，通过零依赖 stdio MCP Server（`mcp/server.js`）向 Antigravity 暴露 9 个直调工具：`kirara_profile`、`kirara_docs`、`kirara_start`、`kirara_build`、`kirara_docsync`、`kirara_release_notes`（纯只读）、`kirara_handoff_pickup`、`kirara_handoff_submit_receipt`、`kirara_handoff_status`；具有不可逆发布副作用的 `kirara_release` 仅限 DSH 侧保留。
+   - **C2（多模型委派）**：`mcp/server.js` 暴露第 10 个工具 `kirara_delegate_dsh`，通过 stdin 安全调用 `dsh --profile <headless-ro|headless-docs>`（配套模板在 `profiles/headless-*.patch.yml` 与 `skills/kirara-dsh/SKILL.md`），内置 `KIRARA_CALLER=antigravity` 防重入锁与 `open` 交接单写者锁。
 3. **双端平台能力矩阵**
    - `desktop`（WinUI 3 / .NET 10）：仅 `win32`；
    - `media:ios` / `media:ios-framework`：仅 `darwin`；

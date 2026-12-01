@@ -73,7 +73,7 @@ function callMcpSession(workspaceRoot, requests) {
 }
 
 describe('mcp/server.js & core/delegate.js', () => {
-  it('serves initialize, tools/list (9 tools), and tools/call with clean stdout', async () => {
+  it('serves initialize, tools/list (10 tools incl. kirara_release_notes), and tools/call with clean stdout', async () => {
     const ws = makeWorkspace();
     const { responses, invalidStdout } = await callMcpSession(ws, [
       {
@@ -86,6 +86,8 @@ describe('mcp/server.js & core/delegate.js', () => {
       { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
       { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'kirara_profile', arguments: {} } },
       { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'kirara_handoff_status', arguments: {} } },
+      { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'kirara_release_notes', arguments: { project: 'media' } } },
+      { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'kirara_release_notes', arguments: { bump: 'patch' } } },
     ]);
 
     assert.equal(invalidStdout.length, 0);
@@ -93,13 +95,22 @@ describe('mcp/server.js & core/delegate.js', () => {
     assert.equal(responses[0].result.serverInfo.name, 'kirara-dev');
 
     const toolNames = responses[1].result.tools.map((t) => t.name);
-    assert.equal(toolNames.length, 9);
+    assert.equal(toolNames.length, 10);
+    assert.ok(toolNames.includes('kirara_release_notes'));
+    assert.equal(toolNames.includes('kirara_release'), false);
     assert.ok(toolNames.includes('kirara_handoff_pickup'));
     assert.ok(toolNames.includes('kirara_handoff_submit_receipt'));
     assert.ok(toolNames.includes('kirara_delegate_dsh'));
 
     assert.equal(responses[2].result.structuredContent.workspaceRoot, ws);
     assert.equal(responses[3].result.structuredContent.hasActive, false);
+
+    assert.notEqual(responses[4].result.isError, true);
+    assert.equal(responses[4].result.structuredContent.project, 'media');
+    assert.ok(Array.isArray(responses[4].result.structuredContent.features));
+    assert.ok(Array.isArray(responses[4].result.structuredContent.warnings));
+
+    assert.equal(responses[5].result.isError, true);
   });
 
   it('handles ping, zero-output notifications, unknown method -32601, and chunked/sticky CRLF frames', async () => {

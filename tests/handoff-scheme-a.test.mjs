@@ -77,6 +77,24 @@ describe('Scheme A zero-paste handoff state machine', () => {
 
     const metaAfterClose = readJsonUtf8(join(openRes.dir, 'meta.json'));
     assert.equal(metaAfterClose.status, 'closed');
+    assert.equal(metaAfterClose.files.reportJson, `.kirara-dev/handoff/${openRes.runId}/report.json`);
+    assert.equal(metaAfterClose.files.reportMd, `.kirara-dev/handoff/${openRes.runId}/report.md`);
+    assert.equal(metaAfterClose.files.reportJson.includes('\\'), false);
+    assert.equal(metaAfterClose.files.reportMd.includes('\\'), false);
+    assert.equal(existsSync(join(ws, metaAfterClose.files.reportJson)), true);
+    assert.equal(existsSync(join(ws, metaAfterClose.files.reportMd)), true);
+
+    const reportMd = readFileSync(closeRes.reportPath, 'utf8');
+    const receiptRaw = readFileSync(join(openRes.dir, 'receipt.json'), 'utf8');
+    assert.ok(reportMd.startsWith(`# 外协收尾报告 · ${openRes.runId}`));
+    assert.ok(reportMd.includes('## 基本信息'));
+    assert.ok(reportMd.includes('## 执行摘要'));
+    assert.ok(reportMd.includes('## 改动文件'));
+    assert.ok(reportMd.includes('## 构建与校验结果'));
+    assert.ok(reportMd.includes('## 视觉环与验收核验'));
+    assert.ok(reportMd.includes('## 遗留风险与后续建议'));
+    assert.notEqual(reportMd, receiptRaw);
+
     const latestAfterClose = readJsonUtf8(join(ws, '.kirara-dev', 'handoff', 'latest.json'));
     assert.equal(latestAfterClose.status, 'closed');
 
@@ -123,6 +141,38 @@ describe('Scheme A zero-paste handoff state machine', () => {
     assert.equal(rerun[0].project, 'desktop');
     assert.equal(rerun[0].status, 'skipped_unsupported_platform');
     assert.equal(closeRes.verification.dshRerunMismatch, undefined);
+    const reportMd = readFileSync(closeRes.reportPath, 'utf8');
+    assert.ok(reportMd.includes('skipped_unsupported_platform'));
+  });
+
+  it('renders empty changed[], fenced extra notes, missing screenshots, and risks in report.md', async () => {
+    const ws = makeWorkspace();
+    const openRes = executeHandoffOpen(
+      { request: '核对 Kirara_Media 仓库的顶层目录说明', mode: 'docs' },
+      { workspaceRoot: ws },
+    );
+    assert.equal(openRes.ok, true);
+    const fencedReport =
+      '这是手工粘贴的补充说明。\n\n```json\n' +
+      JSON.stringify({
+        status: 'partial',
+        summary: '完成只读核对，未改动文件',
+        changed: [],
+        screenshots: [{ path: 'shots/missing-01.png' }],
+        risks: ['需要确认 iOS 端真机表现'],
+      }) +
+      '\n```\n';
+    const closeRes = await executeHandoffClose(
+      { runId: openRes.runId, report: fencedReport },
+      { workspaceRoot: ws },
+    );
+    assert.equal(closeRes.ok, true);
+    const reportMd = readFileSync(closeRes.reportPath, 'utf8');
+    assert.ok(reportMd.startsWith(`# 外协收尾报告 · ${openRes.runId}`));
+    assert.ok(reportMd.includes('无文件改动'));
+    assert.ok(reportMd.includes('缺失截图提示'));
+    assert.ok(reportMd.includes('需要确认 iOS 端真机表现'));
+    assert.ok(reportMd.includes('这是手工粘贴的补充说明'));
   });
 
   it('blocks handoff open inside empty dsh/profiles/* dir and supports mode=auto', () => {

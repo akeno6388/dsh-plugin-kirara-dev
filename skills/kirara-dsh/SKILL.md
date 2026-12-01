@@ -28,3 +28,8 @@ description: 在 Antigravity 中按方案 C2 将只读代码审查或批量文�
    - 只读审查：`{ "profile": "headless-ro", "task": "<明确的审查范围与输出要求>" }`
    - 文档同步：`{ "profile": "headless-docs", "task": "<明确改动文件清单与章节要求>" }`
 3. 汇总 DSH 返回的 `output` 并向用户报告结果；如为 `headless-docs`，提醒复核文档 diff。
+
+## `kirara-dev` MCP 工具清单（共 10 个）
+- **C1 直调核心（9 个，含纯只读发布素材工具）**：`kirara_profile`、`kirara_docs`、`kirara_start`、`kirara_build`、`kirara_docsync`、`kirara_release_notes`、`kirara_handoff_pickup`、`kirara_handoff_submit_receipt`、`kirara_handoff_status`。
+- **C2 无头委派（1 个）**：`kirara_delegate_dsh`。
+- **安全边界**：具有不可逆打包与发布副作用的 `kirara_release` 仅限 DSH 侧保留，不向 MCP 暴露。
