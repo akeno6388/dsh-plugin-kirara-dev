@@ -3,11 +3,10 @@ import { spawn, spawnSync } from 'node:child_process';
 import {
   copyFileSync,
   existsSync,
-  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
-  symlinkSync,
+  rmSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -24,6 +23,11 @@ import {
 } from '../core/workspace.js';
 import { availableBuildTargets, resolveDshExecutable, resolveDshHome } from '../core/platform.js';
 import { PROJECTS, projectDir } from '../core/projects.js';
+import {
+  extractModelRouting,
+  inspectHeadlessModelAndCredentials,
+  renderHeadlessPatch,
+} from '../core/headless-config.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
@@ -38,6 +42,7 @@ export function parseCliArgs(argv) {
     antigravityMcpConfig: '',
     skillsDir: '',
     dshHome: '',
+    sourceProfile: '',
     node: '',
     dryRun: false,
     doctor: false,
@@ -61,7 +66,10 @@ export function parseCliArgs(argv) {
     else if (a.startsWith('--skills-dir=')) args.skillsDir = a.slice('--skills-dir='.length);
     else if (a === '--dsh-home' && argv[i + 1]) args.dshHome = argv[++i];
     else if (a.startsWith('--dsh-home=')) args.dshHome = a.slice('--dsh-home='.length);
-    else if (a === '--node' && argv[i + 1]) args.node = argv[++i];
+    else if (a === '--source-profile' && argv[i + 1]) args.sourceProfile = argv[++i];
+    else if (a.startsWith('--source-profile=')) {
+      args.sourceProfile = a.slice('--source-profile='.length);
+    } else if (a === '--node' && argv[i + 1]) args.node = argv[++i];
     else if (a.startsWith('--node=')) args.node = a.slice('--node='.length);
   }
   return args;
@@ -337,19 +345,30 @@ export async function runDoctor(cliArgs, log = console.log) {
       : `failed: ${hs.error || 'missing=' + (hs.missingTools || []).join(',') + ' invalidStdout=' + (hs.invalidLines || []).length}`,
   });
 
-  // 5. DSH & Headless Profiles
+  // 5. DSH & Headless Profiles + Model/Credential readiness
   const dshInfo = resolveDshExecutable();
   const missingProfiles = HEADLESS_PROFILES.filter(
     (p) =>
       !existsSync(join(paths.dshHome, 'profiles', p, 'cordis.patch.yml')) ||
       !existsSync(join(paths.dshHome, 'profiles', p, 'package.json')),
   );
+  const modelCred = inspectHeadlessModelAndCredentials(paths.dshHome, {
+    mcpConfigPath: paths.mcpConfigPath,
+  });
+  const baseDshReady = dshInfo.found && missingProfiles.length === 0;
+  const credOk = !modelCred.apiKeyEnv || modelCred.ready;
   const dshStatus =
-    dshInfo.found && missingProfiles.length === 0
+    baseDshReady && credOk
       ? 'pass'
-      : cliArgs.strict
+      : !baseDshReady && cliArgs.strict
         ? 'fail'
         : 'warn';
+  const modelSummary = `model=${modelCred.provider}/${modelCred.model}`;
+  const credSummary = modelCred.apiKeyEnv
+    ? modelCred.ready
+      ? `credential=${modelCred.apiKeyEnv} ready (${modelCred.credentialSource})`
+      : `credential=${modelCred.apiKeyEnv} MISSING (store via DSH credentials / ${join(paths.dshHome, '.credentials.yaml')} or set mcpServers.kirara-dev.env.${modelCred.apiKeyEnv} in ${paths.mcpConfigPath})`
+    : 'credential=n/a';
   checks.push({
     name: '5. DSH & Headless Profiles',
     status: dshStatus,
@@ -358,7 +377,7 @@ export async function runDoctor(cliArgs, log = console.log) {
       (missingProfiles.length === 0
         ? 'headless-ro & headless-docs ready'
         : `missing profiles: ${missingProfiles.join(', ')}`) +
-      ')',
+      `; ${modelSummary}; ${credSummary})`,
   });
 
   log('=== Kirara Dev Doctor Report ===');
@@ -399,6 +418,10 @@ export async function runSetup(cliArgs, log = console.log) {
         command: nodeInfo.path,
         args: [serverPath, '--workspace', paths.workspaceRoot],
         env: {
+          ...(existingMcp.mcpServers?.['kirara-dev']?.env &&
+          typeof existingMcp.mcpServers['kirara-dev'].env === 'object'
+            ? existingMcp.mcpServers['kirara-dev'].env
+            : {}),
           KIRARA_WORKSPACE_ROOT: paths.workspaceRoot,
         },
       },
@@ -434,19 +457,28 @@ export async function runSetup(cliArgs, log = console.log) {
     }
   }
 
-  // 3. Deploy headless DSH profiles
+  // 3. Deploy headless DSH profiles (with non-secret model routing inherited from desktop profile)
+  const inheritedModel = extractModelRouting(paths.dshHome, {
+    sourceProfile: cliArgs.sourceProfile,
+  });
+  const pluginEntriesToCopy = ['package.json', 'lib', 'core', 'locale', 'cordis.patch.yml', 'README.md'];
   for (const profile of HEADLESS_PROFILES) {
     const srcPatch = join(REPO_ROOT, 'profiles', `${profile}.patch.yml`);
     const profileDir = join(paths.dshHome, 'profiles', profile);
     const dstPatch = join(profileDir, 'cordis.patch.yml');
     const dstPkgJson = join(profileDir, 'package.json');
-    const scopeDir = join(profileDir, 'node_modules', '@kirara');
-    const pluginLink = join(scopeDir, 'dsh-plugin-kirara-dev');
+    const installedPluginDir = join(profileDir, 'node_modules', '@kirara', 'dsh-plugin-kirara-dev');
     if (dryRun) {
-      actions.push(`[dry-run] Would deploy DSH profile ${profile} -> ${profileDir}`);
+      actions.push(
+        `[dry-run] Would deploy DSH profile ${profile} -> ${profileDir}` +
+          (inheritedModel.entries.length
+            ? ` (inherit model routing from ${inheritedModel.sourceProfile})`
+            : ''),
+      );
     } else {
       mkdirSync(profileDir, { recursive: true });
-      const patchText = readFileSync(srcPatch, 'utf8');
+      const templateText = readFileSync(srcPatch, 'utf8');
+      const patchText = renderHeadlessPatch(templateText, inheritedModel);
       if (existsSync(dstPatch) && readFileSync(dstPatch, 'utf8') !== patchText) {
         copyFileSync(dstPatch, `${dstPatch}.bak`);
       }
@@ -469,18 +501,25 @@ export async function runSetup(cliArgs, log = console.log) {
           },
         });
       }
-      let linkExists = false;
-      try {
-        lstatSync(pluginLink);
-        linkExists = true;
-      } catch {
-        linkExists = false;
+      // Copy plugin files cleanly without node_modules so host @deepseek-ai/* packages are never shadowed
+      rmSync(installedPluginDir, { recursive: true, force: true });
+      mkdirSync(installedPluginDir, { recursive: true });
+      for (const rel of pluginEntriesToCopy) {
+        const s = join(REPO_ROOT, rel);
+        const d = join(installedPluginDir, rel);
+        if (!existsSync(s)) continue;
+        if (rel === 'lib' || rel === 'core' || rel === 'locale') {
+          copyDirRecursive(s, d);
+        } else {
+          copyFileSync(s, d);
+        }
       }
-      if (!linkExists) {
-        mkdirSync(scopeDir, { recursive: true });
-        symlinkSync(REPO_ROOT, pluginLink, process.platform === 'win32' ? 'junction' : 'dir');
-      }
-      actions.push(`Deployed DSH profile ${profile} -> ${profileDir}`);
+      actions.push(
+        `Deployed DSH profile ${profile} -> ${profileDir}` +
+          (inheritedModel.entries.length
+            ? ` (inherited ${inheritedModel.entries.map((e) => e.id).join(', ')} from ${inheritedModel.sourceProfile})`
+            : ''),
+      );
     }
   }
 
@@ -525,7 +564,8 @@ async function main() {
         '  --workspace <dir>               Workspace root (auto-detected if omitted)\n' +
         '  --antigravity-mcp-config <file> Path to Antigravity mcp_config.json\n' +
         '  --skills-dir <dir>              Target Antigravity skills directory\n' +
-        '  --dsh-home <dir>                Target DSH home directory (default ~/.dsh)\n' +
+        '  --dsh-home <dir>                Target DSH home directory (auto-detected if omitted)\n' +
+        '  --source-profile <name>         Desktop DSH profile to inherit model routing from\n' +
         '  --write-workspace-config        Write .kirara-workspace.json in workspaceRoot\n' +
         '  --dry-run                       Print planned changes without writing\n' +
         '  --doctor                        Run read-only 5-point self-check\n' +

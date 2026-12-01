@@ -955,10 +955,13 @@ media 的 iOS 侧把这条约定做得更彻底：`kirara_ui` 直接截当前屏
    - 跨平台触发不支持的构建目标时返回 `status: "skipped_unsupported_platform"`，不误报构建失败。
 4. **新机一键配置与自检**
    ```bash
-   npm run setup    # 等价于 node bin/kirara-setup.js
-   npm run doctor   # 5 项只读自检（含 mcp/server.js 实机 stdio 握手）
+   npm run setup    # 等价于 node bin/kirara-setup.js（支持 --source-profile <name>）
+   npm run doctor   # 5 项只读自检（含 mcp/server.js 实机 stdio 握手与凭据就绪度）
    ```
-   - 自动合并 Antigravity `mcp_config.json`（保留现有配置并生成 `.bak` 备份）、复制 `kirara-pickup` / `kirara-dsh` Skills、部署 `headless-ro` / `headless-docs` DSH profile。
+   - 自动合并 Antigravity `mcp_config.json`（保留现有配置与 `kirara-dev.env` 并生成 `.bak` 备份）、复制 `kirara-pickup` / `kirara-dsh` Skills、写入 `~/.kirara-dev/config.json` 工作区指针，并部署 `headless-ro` / `headless-docs` DSH profile。
+   - **C2 模型路由与凭据前置条件**：
+     - 仓库内 `profiles/headless-*.patch.yml` 保持供应商中立、绝不写死模型或密钥；执行 `setup` 时自动从本机桌面 profile（默认最新 `desktop-*`，可用 `--source-profile` 指定）提取非密钥模型路由（`llm-*` / `agent-default-model`，强制剥离任何 `apiKey` / `token` / `secret`）合并到本机 `$DSH_HOME/profiles/headless-*/cordis.patch.yml`。
+     - 凭据可通过以下任一方式提供（严禁写入 Git 仓库）：① 通过 DSH credentials 服务写入 `$DSH_HOME/.credentials.yaml`（无头模板已启用 `@deepseek-ai/dsh-credentials-local`）；② 在 Antigravity 的 `mcp_config.json` 中 `mcpServers.kirara-dev.env` 配置路由所需的环境变量（如 `OPENCODE_GO_API_KEY` 或 `DEEPSEEK_API_KEY`），`kirara_delegate_dsh` 会自动透传给 `dsh` 子进程。
    - **忽略规则建议**：请将 `.kirara-dev/`（或自定义的 `.kirara-handoff/`）与 `.kirara-workspace.json` 加入各工作区/全局 `.gitignore`（或 `.git/info/exclude`），避免临时交接文件入库。
 
 ## 文档

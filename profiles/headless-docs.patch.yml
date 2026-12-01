@@ -12,6 +12,9 @@
   config:
     policy: never
 
+- id: credentials
+  disabled: false
+
 - id: permission
   config:
     defaultPreset: workspace-write

@@ -230,7 +230,7 @@ describe('mcp/server.js & core/delegate.js', () => {
     const shebangDsh = join(binDir, 'dsh');
     writeFileSync(
       shebangDsh,
-      `#!/usr/bin/env node\nlet stdin='';process.stdin.on('data',c=>stdin+=c);process.stdin.on('end',()=>{console.log(JSON.stringify({execPath:process.execPath,path:process.env.PATH||process.env.Path||'',dshHome:process.env.DSH_HOME||'',stdin}));});\n`,
+      `#!/usr/bin/env node\nlet stdin='';process.stdin.on('data',c=>stdin+=c);process.stdin.on('end',()=>{console.log(JSON.stringify({execPath:process.execPath,path:process.env.PATH||process.env.Path||'',dshHome:process.env.DSH_HOME||'',apiKeySet:Boolean(process.env.OPENCODE_GO_API_KEY),stdin}));});\n`,
       'utf8',
     );
     if (process.platform !== 'win32') {
@@ -239,15 +239,24 @@ describe('mcp/server.js & core/delegate.js', () => {
 
     const strippedPath = process.platform === 'win32' ? 'C:\\Windows\\System32' : '/usr/bin:/bin';
     const customDshHome = join(binDir, 'custom-dsh-home');
-    const res = await executeDelegateDsh(
-      { profile: 'headless-ro', task: 'ready' },
-      { workspaceRoot: ws, dshBin: shebangDsh, dshHome: customDshHome, env: { PATH: strippedPath } },
-    );
+    const prevKey = process.env.OPENCODE_GO_API_KEY;
+    process.env.OPENCODE_GO_API_KEY = 'unit-test-inherited-key';
+    let res;
+    try {
+      res = await executeDelegateDsh(
+        { profile: 'headless-ro', task: 'ready' },
+        { workspaceRoot: ws, dshBin: shebangDsh, dshHome: customDshHome, env: { PATH: strippedPath } },
+      );
+    } finally {
+      if (prevKey === undefined) delete process.env.OPENCODE_GO_API_KEY;
+      else process.env.OPENCODE_GO_API_KEY = prevKey;
+    }
     assert.equal(res.ok, true);
     assert.equal(res.exitCode, 0);
     const parsed = JSON.parse(res.output);
     assert.equal(parsed.stdin, 'ready');
     assert.equal(parsed.dshHome, customDshHome);
+    assert.equal(parsed.apiKeySet, true);
     assert.ok(parsed.path.includes(dirname(process.execPath)));
 
     // Cross-platform PATH helper checks (Windows Path/PATH casing & no duplicates)

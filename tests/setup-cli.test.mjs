@@ -88,4 +88,94 @@ describe('bin/kirara-setup.js', () => {
     assert.match(doc.stdout, /4\. Live MCP Stdio Handshake/);
     assert.match(doc.stdout, /\[PASS\]/);
   });
+
+  it('inherits non-secret model routing from desktop profile, strips fake secrets, and warns when credential missing', () => {
+    const ws = makeTemp('kirara-setup-route-ws-');
+    mkdirSync(join(ws, 'Kirara_Media'), { recursive: true });
+    const sandboxHome = makeTemp('kirara-setup-route-home-');
+    const mcpConfigPath = join(sandboxHome, 'mcp_config.json');
+    const skillsDir = join(sandboxHome, 'skills');
+    const dshHome = join(sandboxHome, 'dsh');
+    const userConfig = join(sandboxHome, 'kirara-dev-config.json');
+    const testEnv = {
+      ...process.env,
+      KIRARA_USER_CONFIG: userConfig,
+      OPENCODE_GO_API_KEY: '',
+      DEEPSEEK_API_KEY: '',
+    };
+
+    // Create a mock desktop-017 profile with llm-pi-ai + agent-default-model + fake plaintext secret
+    const desktopDir = join(dshHome, 'profiles', 'desktop-017');
+    mkdirSync(desktopDir, { recursive: true });
+    writeFileSync(
+      join(desktopDir, 'cordis.patch.yml'),
+      [
+        '- id: llm-pi-ai',
+        '  name: "@deepseek-ai/dsh-llm-pi-ai"',
+        '  config:',
+        '    providers:',
+        '      opencode-go:',
+        '        apiKeyEnv: OPENCODE_GO_API_KEY',
+        '        apiKey: FAKE_PLAINTEXT_SECRET_DO_NOT_COPY',
+        '        token: FAKE_TOKEN_DO_NOT_COPY',
+        '- id: agent-default-model',
+        '  name: "@deepseek-ai/dsh-agent-default-model"',
+        '  config:',
+        '    provider: opencode-go',
+        '    model: deepseek-v4.1-flash',
+        '    reasoningEffort: max',
+      ].join('\n') + '\n',
+      'utf8',
+    );
+
+    const commonArgs = [
+      SETUP_BIN,
+      '--workspace',
+      ws,
+      '--antigravity-mcp-config',
+      mcpConfigPath,
+      '--skills-dir',
+      skillsDir,
+      '--dsh-home',
+      dshHome,
+    ];
+
+    const setupRes = spawnSync(process.execPath, commonArgs, { encoding: 'utf8', env: testEnv });
+    assert.equal(setupRes.status, 0, setupRes.stderr || setupRes.stdout);
+
+    // Deployed headless-ro has inherited route, credentials enabled, and NO plaintext secrets
+    const deployedPatch = readFileSync(join(dshHome, 'profiles', 'headless-ro', 'cordis.patch.yml'), 'utf8');
+    assert.match(deployedPatch, /id: credentials[\s\S]*disabled: false/);
+    assert.match(deployedPatch, /provider: opencode-go/);
+    assert.match(deployedPatch, /model: deepseek-v4\.1-flash/);
+    assert.match(deployedPatch, /apiKeyEnv: OPENCODE_GO_API_KEY/);
+    assert.equal(deployedPatch.includes('FAKE_PLAINTEXT_SECRET_DO_NOT_COPY'), false);
+    assert.equal(deployedPatch.includes('FAKE_TOKEN_DO_NOT_COPY'), false);
+
+    // Repo template remains untouched and neutral
+    const repoTemplate = readFileSync(join(REPO_ROOT, 'profiles', 'headless-ro.patch.yml'), 'utf8');
+    assert.equal(repoTemplate.includes('opencode-go'), false);
+    assert.match(repoTemplate, /id: credentials[\s\S]*disabled: false/);
+
+    // Doctor warns about missing OPENCODE_GO_API_KEY credential
+    const docWarn = spawnSync(process.execPath, [...commonArgs, '--doctor'], {
+      encoding: 'utf8',
+      env: testEnv,
+    });
+    assert.equal(docWarn.status, 0);
+    assert.match(docWarn.stdout, /\[WARN\] 5\. DSH & Headless Profiles:.*opencode-go\/deepseek-v4\.1-flash.*OPENCODE_GO_API_KEY MISSING/);
+
+    // Re-running setup preserves existing custom env in mcp_config.json and satisfies doctor without leaking value
+    const secretMarker = 'dummy-test-key-value-never-print';
+    const existingCfg = readJsonUtf8(mcpConfigPath);
+    existingCfg.mcpServers['kirara-dev'].env.OPENCODE_GO_API_KEY = secretMarker;
+    writeFileSync(mcpConfigPath, JSON.stringify(existingCfg, null, 2), 'utf8');
+
+    const setupAgain = spawnSync(process.execPath, commonArgs, { encoding: 'utf8', env: testEnv });
+    assert.equal(setupAgain.status, 0, setupAgain.stderr || setupAgain.stdout);
+    const updatedCfg = readJsonUtf8(mcpConfigPath);
+    assert.equal(updatedCfg.mcpServers['kirara-dev'].env.OPENCODE_GO_API_KEY, secretMarker);
+    assert.equal(setupAgain.stdout.includes(secretMarker), false);
+    assert.match(setupAgain.stdout, /credential=OPENCODE_GO_API_KEY ready \(mcp_config\.env\)/);
+  });
 });
