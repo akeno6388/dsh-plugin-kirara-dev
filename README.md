@@ -157,6 +157,51 @@ Antigravity: 输入 /kirara-dsh
   └─▶ kirara_delegate_dsh({ profile: 'headless-ro' | 'headless-docs', task: '...' })
 ```
 
+#### Antigravity 接入提示词模板（两种常用分工）
+
+无需修改插件代码，直接通过提示词与 `mode` 参数即可灵活决定 Antigravity 的接入深度。
+
+##### 方式一：思考 + 开发（DSH 负责前置、MCP 验收与文档收尾）
+
+适合复杂逻辑、重构或跨端功能开发：将高推理密度的方案设计与核心编码交给 Antigravity，将前置查文档、运行态 MCP 视觉/功能验收与文档同步留在 DSH。
+
+- **① DSH 前置开单**：
+  > 【外协】需求：`<你的具体需求>`。  
+  > **本轮分工**：由你先完成需求拆解和 `kirara_docs` 分章文档检索，但**不要改代码、不要跑构建**。请用 `kirara_handoff(action="open", mode="small")` 开单，并在交接要求中写明：外协方**仅负责方案分析、代码实现（及编译通过）**；**MCP 视觉/功能验收与文档同步全部留待回交后由 DSH 执行**。开单后立刻停止。
+
+- **② Antigravity 接单（仅思考 + 开发）**：
+  > `/kirara-pickup`  
+  > 按活跃外协单执行，但**强制采用精简分工**：  
+  > 1. 先基于交接单与相关源码做完整分析，确认方案无隐患后直接完成代码实现；  
+  > 2. 仅调用 `kirara_build` 确认编译通过（若需跳过编译请在此处改为「跳过构建」）；  
+  > 3. **严禁执行 UI/MCP 视觉验收与截图，也不要修改 `docs/` 文档**；  
+  > 4. 调用 `kirara_handoff_submit_receipt` 提交回执（`visual: "n/a"`），在 `summary` 中列出 **DSH 侧需要用 MCP 重点验收的 2–3 个页面路径和交互点**。
+
+- **③ DSH 接管 MCP 验收与收尾**：
+  > 外协开发已完成，请按以下顺序接管验收与收尾：  
+  > 1. 直接调用 `kirara_handoff(action="close", verifyBuild="rerun")` 自动读取 `receipt.json` 并复核构建与改动文件；  
+  > 2. 根据回执里列出的验收点，调用当前已挂载的对应端 MCP（如 `xcode` / `playwright-mcp` / `uiinspect` 等）执行运行态功能与视觉验收；若发现问题先回报我，不要强行闭环；  
+  > 3. 验收通过后，将改动文件列表喂给 `kirara_docsync` 完成技术栈文档与 `99-变更记录.md` 同步，最后输出 `kirara_summary`。
+
+##### 方式二：思考 + 开发 + 视觉验收并继续优化（全闭环外协）
+
+适合 UI 复杂度高、需要 Antigravity 边看真机/模拟器截图边多轮微调样式与交互的页面；DSH 仅负责前置拆解与最终复核收尾。
+
+- **① DSH 前置开单**：
+  > 【外协】需求：`<你的具体需求>`。  
+  > 请先完成需求拆解和 `kirara_docs` 分章文档检索（不要改代码、不要跑构建），然后调用 `kirara_handoff(action="open", mode="full")` 开单，要求外协方完成**方案设计、代码实现、真实构建，以及 MCP 视觉验收与 P0/P1 持续优化闭环**。开单后立刻停止。
+
+- **② Antigravity 接单（思考 + 开发 + 视觉闭环优化）**：
+  > `/kirara-pickup`  
+  > 按活跃外协单执行全闭环开发：  
+  > 1. 先分析交接单与源码，制定实现方案并完成代码开发；  
+  > 2. 调用 `kirara_build` 确保目标端构建通过；  
+  > 3. 调用当前可用的设备/界面 MCP（如 `xcode` / `playwright-mcp` / `uiinspect` 等）运行并截图，按「截图审查 → 列出 P0/P1 视觉与交互问题 → 修改代码 → 重跑构建与重截复核」持续优化，直至无 P0/P1 问题，并将最终验收截图保存至交接目录的 `shots/` 下；  
+  > 4. **不要修改 `docs/` 文档**，调用 `kirara_handoff_submit_receipt` 提交包含截图路径与优化摘要的结构化回执。
+
+- **③ DSH 复核与文档收尾**：
+  > 外协全闭环开发与视觉验收已完成。请直接调用 `kirara_handoff(action="close", verifyBuild="rerun")` 自动读取 `receipt.json`、校验 `shots/` 截图并复核构建；通过后将改动列表喂给 `kirara_docsync` 同步技术栈文档与 `99-变更记录.md`，最后输出 `kirara_summary`。
+
 ### 3. 版本发布流程
 
 ```text
