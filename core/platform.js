@@ -227,6 +227,37 @@ function fnmVersionDirs(fnmBase) {
 }
 
 /**
+ * Resolve the active DSH home directory across macOS / Windows:
+ *   1. Explicit `options.dshHome` or `env.DSH_HOME`
+ *   2. Existing EduWork Electron DSH dir (`~/Library/Application Support/eduwork-chatecnu-electron/dsh` on macOS,
+ *      `%APPDATA%\eduwork-chatecnu-electron\dsh` on Windows)
+ *   3. Fallback to `~/.dsh`
+ */
+export function resolveDshHome(options = {}) {
+  const env = options.env || process.env;
+  const platform = options.platform || process.platform;
+  const home = options.home || env.HOME || env.USERPROFILE || homedir();
+  const pathMod = platform === 'win32' ? win32 : posix;
+
+  const explicit = String(options.dshHome || env.DSH_HOME || '').trim();
+  if (explicit) return pathMod.resolve(explicit);
+
+  const candidates = [];
+  if (platform === 'darwin') {
+    candidates.push(pathMod.join(home, 'Library', 'Application Support', 'eduwork-chatecnu-electron', 'dsh'));
+  } else if (platform === 'win32') {
+    const appData = String(env.APPDATA || '').trim() || pathMod.join(home, 'AppData', 'Roaming');
+    candidates.push(pathMod.join(appData, 'eduwork-chatecnu-electron', 'dsh'));
+  }
+
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+
+  return pathMod.join(home, '.dsh');
+}
+
+/**
  * Resolve the local `dsh` executable across Windows and macOS (including GUI processes with stripped PATH).
  */
 export function resolveDshExecutable(options = {}) {

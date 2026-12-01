@@ -4,11 +4,14 @@
 
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, posix, relative, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const KNOWN_REPOS = ['Kirara_Server_Studio', 'Kirara_Server-API', 'Kirara_Media'];
 export const WORKSPACE_CONFIG_FILE = '.kirara-workspace.json';
+export const USER_CONFIG_DIR = '.kirara-dev';
+export const USER_CONFIG_FILE = 'config.json';
 
 const KNOWN_REPOS_LOWER = new Set(KNOWN_REPOS.map((r) => r.toLowerCase()));
 const TRANSIENT_RENAME_CODES = new Set(['EACCES', 'EPERM', 'EBUSY']);
@@ -129,45 +132,69 @@ function baseNameOf(p) {
   return String(p).replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
 }
 
+function isDir(p) {
+  try {
+    return statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /**
- * 4-level workspace root discovery shared by DSH and MCP:
- *   1. Explicit `workspaceRoot` option or `KIRARA_WORKSPACE_ROOT` env
- *   2. `DSH_WORKSPACE` env or MCP client `mcpRoots`
- *   3. Walk up from `cwd`: lock on `.kirara-workspace.json` or >= 2 known repo dirs
- *   4. Single-repo fallback: parent of a single cloned repo dir, or `resolve(cwd)`
+ * Return the per-user global pointer file path (`~/.kirara-dev/config.json`).
  */
-export function resolveWorkspaceRoot(options = {}) {
+export function userConfigPath(options = {}) {
   const env = options.env || process.env;
   const platform = options.platform || process.platform;
+  const pathMod = platform === 'win32' ? win32 : posix;
+  const explicit = String(options.userConfigPath || env.KIRARA_USER_CONFIG || '').trim();
+  if (explicit) return pathMod.resolve(explicit);
+  const home = options.home || env.HOME || env.USERPROFILE || homedir();
+  return pathMod.join(home, USER_CONFIG_DIR, USER_CONFIG_FILE);
+}
+
+/**
+ * Read `~/.kirara-dev/config.json` safely.
+ */
+export function readUserWorkspaceConfig(options = {}) {
+  const cfgPath = userConfigPath(options);
+  if (!existsSync(cfgPath)) return null;
+  const parsed = readJsonUtf8(cfgPath, null);
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+}
+
+/**
+ * Atomically write `{ schemaVersion: 1, workspaceRoot }` to `~/.kirara-dev/config.json`.
+ */
+export function writeUserWorkspaceConfig(workspaceRoot, options = {}) {
+  const cfgPath = userConfigPath(options);
+  const resolved = resolve(String(workspaceRoot || '').trim());
+  atomicWriteJson(cfgPath, {
+    schemaVersion: 1,
+    workspaceRoot: resolved,
+  });
+  return cfgPath;
+}
+
+/**
+ * Check whether `dir` itself has `.kirara-workspace.json` or any Kirara sub-repo directory.
+ */
+export function hasKiraraWorkspaceMarker(dir) {
+  if (!dir || !isDir(dir)) return false;
+  if (existsSync(join(dir, WORKSPACE_CONFIG_FILE))) return true;
+  if (listKnownRepoChildren(dir).length >= 1) return true;
+  if (KNOWN_REPOS_LOWER.has(baseNameOf(dir).toLowerCase())) return true;
+  return false;
+}
+
+/**
+ * Walk up from `startPath` (up to 24 levels) looking for `.kirara-workspace.json` or Kirara repos.
+ * Returns the matched root path or `null` when nothing in the ancestry looks like a Kirara workspace.
+ */
+export function probeKiraraRoot(startPath, platform = process.platform) {
+  if (!startPath) return null;
   const pathMod = platform === 'win32' ? win32 : { resolve, dirname };
-
-  const fromOption = String(options.workspaceRoot || '').trim();
-  if (fromOption) return pathMod.resolve(fromOption);
-
-  const fromKiraraEnv = String(env.KIRARA_WORKSPACE_ROOT || '').trim();
-  if (fromKiraraEnv) return pathMod.resolve(fromKiraraEnv);
-
-  const fromDshEnv = String(env.DSH_WORKSPACE || '').trim();
-  if (fromDshEnv) return pathMod.resolve(fromDshEnv);
-
-  if (Array.isArray(options.mcpRoots) && options.mcpRoots.length > 0) {
-    for (const r of options.mcpRoots) {
-      const candidate = fileUriToPath(typeof r === 'string' ? r : r?.uri, platform);
-      if (!candidate) continue;
-      const abs = pathMod.resolve(candidate);
-      if (existsSync(join(abs, WORKSPACE_CONFIG_FILE)) || listKnownRepoChildren(abs).length >= 1) {
-        return abs;
-      }
-      if (KNOWN_REPOS_LOWER.has(baseNameOf(abs).toLowerCase())) {
-        return pathMod.dirname(abs);
-      }
-    }
-    const first = fileUriToPath(typeof options.mcpRoots[0] === 'string' ? options.mcpRoots[0] : options.mcpRoots[0]?.uri, platform);
-    if (first) return pathMod.resolve(first);
-  }
-
-  const startDir = pathMod.resolve(String(options.cwd || process.cwd()));
-  let cur = startDir;
+  let cur = pathMod.resolve(String(startPath));
   let singleRepoParent = null;
 
   for (let depth = 0; depth < 24; depth += 1) {
@@ -189,7 +216,54 @@ export function resolveWorkspaceRoot(options = {}) {
     cur = parent;
   }
 
-  if (singleRepoParent) return singleRepoParent;
+  return singleRepoParent;
+}
+
+/**
+ * 5-level workspace root discovery shared by DSH and MCP:
+ *   1. Explicit `workspaceRoot` option or `KIRARA_WORKSPACE_ROOT` env
+ *   2. `DSH_WORKSPACE` env or MCP client `mcpRoots` (only if directory or ancestors hit `.kirara-workspace.json` / Kirara repos)
+ *   3. Walk up from `cwd`: lock on `.kirara-workspace.json` or Kirara repos (incl. single-repo parent)
+ *   4. Per-user pointer `~/.kirara-dev/config.json` (`workspaceRoot`, verified existing directory)
+ *   5. Final fallback to `resolve(cwd)`
+ */
+export function resolveWorkspaceRoot(options = {}) {
+  const env = options.env || process.env;
+  const platform = options.platform || process.platform;
+  const pathMod = platform === 'win32' ? win32 : { resolve, dirname };
+
+  const fromOption = String(options.workspaceRoot || '').trim();
+  if (fromOption) return pathMod.resolve(fromOption);
+
+  const fromKiraraEnv = String(env.KIRARA_WORKSPACE_ROOT || '').trim();
+  if (fromKiraraEnv) return pathMod.resolve(fromKiraraEnv);
+
+  const fromDshEnv = String(env.DSH_WORKSPACE || '').trim();
+  if (fromDshEnv) {
+    const probed = probeKiraraRoot(fromDshEnv, platform);
+    if (probed) return probed;
+  }
+
+  if (Array.isArray(options.mcpRoots) && options.mcpRoots.length > 0) {
+    for (const r of options.mcpRoots) {
+      const candidate = fileUriToPath(typeof r === 'string' ? r : r?.uri, platform);
+      if (!candidate) continue;
+      const probed = probeKiraraRoot(candidate, platform);
+      if (probed) return probed;
+    }
+  }
+
+  const startDir = pathMod.resolve(String(options.cwd || process.cwd()));
+  const cwdProbed = probeKiraraRoot(startDir, platform);
+  if (cwdProbed) return cwdProbed;
+
+  const userCfg = readUserWorkspaceConfig(options);
+  const fromUserCfg = String(userCfg?.workspaceRoot || '').trim();
+  if (fromUserCfg) {
+    const resolvedCfg = pathMod.resolve(fromUserCfg);
+    if (isDir(resolvedCfg)) return resolvedCfg;
+  }
+
   return startDir;
 }
 

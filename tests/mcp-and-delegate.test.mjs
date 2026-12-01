@@ -230,7 +230,7 @@ describe('mcp/server.js & core/delegate.js', () => {
     const shebangDsh = join(binDir, 'dsh');
     writeFileSync(
       shebangDsh,
-      `#!/usr/bin/env node\nlet stdin='';process.stdin.on('data',c=>stdin+=c);process.stdin.on('end',()=>{console.log(JSON.stringify({execPath:process.execPath,path:process.env.PATH||process.env.Path||'',stdin}));});\n`,
+      `#!/usr/bin/env node\nlet stdin='';process.stdin.on('data',c=>stdin+=c);process.stdin.on('end',()=>{console.log(JSON.stringify({execPath:process.execPath,path:process.env.PATH||process.env.Path||'',dshHome:process.env.DSH_HOME||'',stdin}));});\n`,
       'utf8',
     );
     if (process.platform !== 'win32') {
@@ -238,14 +238,16 @@ describe('mcp/server.js & core/delegate.js', () => {
     }
 
     const strippedPath = process.platform === 'win32' ? 'C:\\Windows\\System32' : '/usr/bin:/bin';
+    const customDshHome = join(binDir, 'custom-dsh-home');
     const res = await executeDelegateDsh(
       { profile: 'headless-ro', task: 'ready' },
-      { workspaceRoot: ws, dshBin: shebangDsh, env: { PATH: strippedPath } },
+      { workspaceRoot: ws, dshBin: shebangDsh, dshHome: customDshHome, env: { PATH: strippedPath } },
     );
     assert.equal(res.ok, true);
     assert.equal(res.exitCode, 0);
     const parsed = JSON.parse(res.output);
     assert.equal(parsed.stdin, 'ready');
+    assert.equal(parsed.dshHome, customDshHome);
     assert.ok(parsed.path.includes(dirname(process.execPath)));
 
     // Cross-platform PATH helper checks (Windows Path/PATH casing & no duplicates)

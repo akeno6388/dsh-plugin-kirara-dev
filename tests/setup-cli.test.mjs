@@ -32,6 +32,8 @@ describe('bin/kirara-setup.js', () => {
     const mcpConfigPath = join(sandboxHome, 'mcp_config.json');
     const skillsDir = join(sandboxHome, 'skills');
     const dshHome = join(sandboxHome, 'dsh');
+    const userConfig = join(sandboxHome, 'kirara-dev-config.json');
+    const testEnv = { ...process.env, KIRARA_USER_CONFIG: userConfig };
 
     writeFileSync(
       mcpConfigPath,
@@ -52,17 +54,21 @@ describe('bin/kirara-setup.js', () => {
     ];
 
     // 1. --dry-run must not write skills or backup
-    const dryRes = spawnSync(process.execPath, [...commonArgs, '--dry-run'], { encoding: 'utf8' });
+    const dryRes = spawnSync(process.execPath, [...commonArgs, '--dry-run'], { encoding: 'utf8', env: testEnv });
     assert.equal(dryRes.status, 0);
     assert.equal(existsSync(`${mcpConfigPath}.bak`), false);
+    assert.equal(existsSync(userConfig), false);
     assert.equal(existsSync(join(skillsDir, 'kirara-pickup', 'SKILL.md')), false);
 
     // 2. First real setup
     const setup1 = spawnSync(process.execPath, [...commonArgs, '--write-workspace-config'], {
       encoding: 'utf8',
+      env: testEnv,
     });
     assert.equal(setup1.status, 0, setup1.stderr || setup1.stdout);
     assert.ok(existsSync(`${mcpConfigPath}.bak`));
+    assert.ok(existsSync(userConfig));
+    assert.equal(readJsonUtf8(userConfig).workspaceRoot, ws);
     const merged = readJsonUtf8(mcpConfigPath);
     assert.ok(merged.mcpServers.otherServer);
     assert.ok(merged.mcpServers['kirara-dev']);
@@ -77,7 +83,7 @@ describe('bin/kirara-setup.js', () => {
     assert.ok(existsSync(join(ws, '.kirara-workspace.json')));
 
     // 3. Doctor exits 0 with passing live MCP handshake
-    const doc = spawnSync(process.execPath, [...commonArgs, '--doctor'], { encoding: 'utf8' });
+    const doc = spawnSync(process.execPath, [...commonArgs, '--doctor'], { encoding: 'utf8', env: testEnv });
     assert.equal(doc.status, 0, doc.stderr || doc.stdout);
     assert.match(doc.stdout, /4\. Live MCP Stdio Handshake/);
     assert.match(doc.stdout, /\[PASS\]/);

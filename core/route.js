@@ -8,6 +8,12 @@ import { buildLineFor, findProject, IOS_SIGNALS, PROJECTS } from './projects.js'
 
 export { IOS_SIGNALS };
 
+export const EXPLICIT_REPO_SIGNALS = [
+  { key: 'desktop', re: /kirara[_\s-]*(?:server[_\s-]*)?studio/i },
+  { key: 'api', re: /kirara[_\s-]*(?:server[_\s-]*)?api/i },
+  { key: 'media', re: /kirara[_\s-]*media/i },
+];
+
 export const ROUTE_SIGNALS = [
   {
     re: /winui|桌面|客户端|方案|令牌|实例|webview2|rdp|openvpn|jellyfin|界面|xaml|首页|评论|任务栏|托盘/i,
@@ -54,10 +60,19 @@ export function routeRequest(text, opts = {}) {
   const s = String(text || '');
   const keys = new Set();
   const interactionKeys = new Set();
-  for (const sig of ROUTE_SIGNALS) {
-    if (!sig.re.test(s)) continue;
-    keys.add(sig.key);
-    if (sig.ui?.test(s)) interactionKeys.add(sig.key);
+  for (const sig of EXPLICIT_REPO_SIGNALS) {
+    if (sig.re.test(s)) keys.add(sig.key);
+  }
+  if (keys.size > 0) {
+    for (const sig of ROUTE_SIGNALS) {
+      if (keys.has(sig.key) && sig.ui?.test(s)) interactionKeys.add(sig.key);
+    }
+  } else {
+    for (const sig of ROUTE_SIGNALS) {
+      if (!sig.re.test(s)) continue;
+      keys.add(sig.key);
+      if (sig.ui?.test(s)) interactionKeys.add(sig.key);
+    }
   }
   const signalMatched = keys.size > 0;
   if (keys.size === 0) keys.add('desktop');

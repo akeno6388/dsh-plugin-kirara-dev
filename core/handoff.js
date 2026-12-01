@@ -14,6 +14,7 @@ import { isTargetSupported, availableBuildTargets } from './platform.js';
 import {
   atomicWriteFile,
   atomicWriteJson,
+  hasKiraraWorkspaceMarker,
   normalizeLf,
   readJsonUtf8,
   resolveWorkspaceRoot,
@@ -421,6 +422,18 @@ function updateLatestJson(dirRoot, base, { runId, dir, status, openedOn, execute
 
 export function executeHandoffOpen(args, opts = {}) {
   const base = resolveWorkspaceRoot(opts);
+  const posixBase = toPosix(base);
+  const isProfileDir = /(?:^|\/)(?:\.dsh|dsh)\/profiles(?:\/|$)/i.test(posixBase);
+  if (isProfileDir && !hasKiraraWorkspaceMarker(base)) {
+    return {
+      ok: false,
+      action: 'open',
+      error: `当前工作区落在 DSH profile 目录（${base}）且不含任何 Kirara 子仓库，已阻止静默写入交接单。`,
+      nextStep:
+        '请先运行 `node bin/kirara-setup.js --workspace <Kirara工作区根目录>` 生成 ~/.kirara-dev/config.json，' +
+        '或在 profile / 环境变量中显式配置 workspaceRoot / KIRARA_WORKSPACE_ROOT。',
+    };
+  }
   const dirRoot = handoffRoot(base, opts);
   const handoffDocHits = opts.handoffDocHits ?? 5;
   const handoffDocLineChars = opts.handoffDocLineChars ?? 180;

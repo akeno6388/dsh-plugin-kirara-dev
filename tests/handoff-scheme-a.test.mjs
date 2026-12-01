@@ -9,6 +9,7 @@ import {
   executeHandoffPickup,
   executeHandoffSubmitReceipt,
 } from '../core/handoff.js';
+import { resolveRoute, routeRequest } from '../core/route.js';
 import { readJsonUtf8 } from '../core/workspace.js';
 
 const temps = [];
@@ -122,5 +123,37 @@ describe('Scheme A zero-paste handoff state machine', () => {
     assert.equal(rerun[0].project, 'desktop');
     assert.equal(rerun[0].status, 'skipped_unsupported_platform');
     assert.equal(closeRes.verification.dshRerunMismatch, undefined);
+  });
+
+  it('blocks handoff open inside empty dsh/profiles/* dir and supports mode=auto', () => {
+    const emptyProfile = join(makeWorkspace(), 'dsh', 'profiles', 'desktop-017');
+    mkdirSync(emptyProfile, { recursive: true });
+    const blocked = executeHandoffOpen(
+      { request: '核对 Kirara_Media 仓库的顶层目录说明' },
+      { workspaceRoot: emptyProfile },
+    );
+    assert.equal(blocked.ok, false);
+    assert.match(blocked.error, /dsh/i);
+
+    const ws = makeWorkspace();
+    const autoOpen = executeHandoffOpen(
+      { request: '[流程演练] 核对 Kirara_Media 仓库的顶层目录说明，不做任何源码修改。', mode: 'auto' },
+      { workspaceRoot: ws },
+    );
+    assert.equal(autoOpen.ok, true);
+    assert.deepEqual(
+      autoOpen.targets.map((t) => t.key),
+      ['media'],
+    );
+  });
+
+  it('routes explicit repository names across all three repos with high priority', () => {
+    assert.deepEqual(routeRequest('核对 Kirara_Media 仓库的顶层目录说明').keys, ['media']);
+    assert.deepEqual(routeRequest('kirara-media 客户端接口排查').keys, ['media']);
+    assert.deepEqual(routeRequest('Kirara_Server_Studio 后端接口配置').keys, ['desktop']);
+    assert.deepEqual(routeRequest('kirara-studio 首页主题').keys, ['desktop']);
+    assert.deepEqual(routeRequest('Kirara_Server-API 桌面端配置下发').keys, ['api']);
+    assert.deepEqual(routeRequest('kirara-api 健康检查').keys, ['api']);
+    assert.deepEqual(resolveRoute('Kirara_Media 和 Kirara_Server-API 联调', 'auto').keys, ['api', 'media']);
   });
 });

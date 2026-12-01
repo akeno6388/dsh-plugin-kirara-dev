@@ -35,6 +35,7 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveDshHome } from '../core/platform.js';
 
 export const PLUGIN_NAME = '@kirara/dsh-plugin-kirara-dev';
 /** 必须由宿主 runtime resolution 提供、绝不能落进 profile 的包。 */
@@ -43,17 +44,44 @@ export const HOST_PACKAGES = ['@deepseek-ai/dsh-tools', '@deepseek-ai/schemaster
 export const pluginDir = dirname(dirname(fileURLToPath(import.meta.url)));
 
 export function resolvePaths() {
-  const dshHome = process.env.DSH_HOME || join(homedir(), '.dsh');
-  const profileName = process.env.DSH_PROFILE || 'desktop';
+  const dshHome = resolveDshHome();
+  let profileName = process.env.DSH_PROFILE || '';
+  if (!profileName) {
+    const profilesRoot = join(dshHome, 'profiles');
+    if (existsSync(join(profilesRoot, 'desktop'))) {
+      profileName = 'desktop';
+    } else if (existsSync(profilesRoot)) {
+      try {
+        const desktopLike = readdirSync(profilesRoot, { withFileTypes: true })
+          .filter((e) => e.isDirectory() && /^desktop/i.test(e.name))
+          .map((e) => e.name)
+          .sort();
+        profileName = desktopLike[0] || 'desktop';
+      } catch {
+        profileName = 'desktop';
+      }
+    } else {
+      profileName = 'desktop';
+    }
+  }
   const profileDir = join(dshHome, 'profiles', profileName);
   const profileNodeModules = join(profileDir, 'node_modules');
   const installedDir = join(profileNodeModules, ...PLUGIN_NAME.split('/'));
   return { dshHome, profileName, profileDir, profileNodeModules, installedDir };
 }
 
-/** 找到 DSH 自带的 pnpm（`resources/runtime/pnpm/bin/pnpm.cjs`）。 */
+/** 找到 DSH 自带的 pnpm（`resources/runtime/pnpm/bin/pnpm.cjs` 或 macOS EduWork `pnpm.mjs`）。 */
 export function findPnpm() {
   if (process.env.DSH_PNPM) return existsSync(process.env.DSH_PNPM) ? process.env.DSH_PNPM : undefined;
+  if (process.platform === 'darwin') {
+    const macCandidates = [
+      '/Applications/EduWork-ECNU.app/Contents/Resources/product/d/node_modules/pnpm/bin/pnpm.mjs',
+      '/Applications/EduWork-ECNU.app/Contents/Resources/runtime/pnpm/bin/pnpm.cjs',
+    ];
+    for (const c of macCandidates) {
+      if (existsSync(c)) return c;
+    }
+  }
   const roots = [
     join(process.env.LOCALAPPDATA ?? '', 'Programs'),
     join(process.env.LOCALAPPDATA ?? '', ''),

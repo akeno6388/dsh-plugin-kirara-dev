@@ -9,8 +9,9 @@ import {
   fromWorkspaceRelPath,
   resolveWorkspaceRoot,
   toWorkspaceRelPath,
+  writeUserWorkspaceConfig,
 } from '../core/workspace.js';
-import { availableBuildTargets, isTargetSupported, spawnSafe } from '../core/platform.js';
+import { availableBuildTargets, isTargetSupported, resolveDshHome, spawnSafe } from '../core/platform.js';
 import { executeBuild } from '../core/build.js';
 import { executeProfile } from '../core/profile.js';
 
@@ -58,6 +59,47 @@ describe('core/workspace', () => {
     const mediaOnly = join(singleParent, 'Kirara_Media', 'sub');
     mkdirSync(mediaOnly, { recursive: true });
     assert.equal(resolveWorkspaceRoot({ cwd: mediaOnly }), singleParent);
+
+    // 6. Profile cwd + empty DSH_WORKSPACE/mcpRoots fall back to ~/.kirara-dev/config.json
+    const fakeProfile = join(makeTemp('kirara-dsh-'), 'dsh', 'profiles', 'desktop-017');
+    mkdirSync(fakeProfile, { recursive: true });
+    const pointerFile = join(makeTemp('kirara-user-cfg-'), 'config.json');
+    writeUserWorkspaceConfig(ws, { userConfigPath: pointerFile });
+    assert.equal(
+      resolveWorkspaceRoot({
+        cwd: fakeProfile,
+        env: { DSH_WORKSPACE: fakeProfile, KIRARA_USER_CONFIG: pointerFile },
+        mcpRoots: [`file://${fakeProfile}`],
+      }),
+      ws,
+    );
+  });
+
+  it('resolves EduWork Electron DSH_HOME before ~/.dsh fallback on macOS and Windows', () => {
+    const macHome = makeTemp('kirara-mac-home-');
+    const macEduworkDsh = join(macHome, 'Library', 'Application Support', 'eduwork-chatecnu-electron', 'dsh');
+    mkdirSync(macEduworkDsh, { recursive: true });
+    assert.equal(resolveDshHome({ platform: 'darwin', home: macHome, env: {} }), macEduworkDsh);
+    assert.equal(
+      resolveDshHome({ platform: 'darwin', home: macHome, env: { DSH_HOME: '/tmp/custom-dsh' } }),
+      '/tmp/custom-dsh',
+    );
+    const macPlainHome = makeTemp('kirara-mac-plain-');
+    assert.equal(resolveDshHome({ platform: 'darwin', home: macPlainHome, env: {} }), join(macPlainHome, '.dsh'));
+
+    const winHome = makeTemp('kirara-win-home-');
+    const winAppData = join(winHome, 'AppData', 'Roaming');
+    const winEduworkDsh = join(winAppData, 'eduwork-chatecnu-electron', 'dsh');
+    mkdirSync(winEduworkDsh, { recursive: true });
+    // Note: win32 path builder joins using win32 separators; verify via existing POSIX temp path or explicit override
+    assert.equal(
+      resolveDshHome({ platform: 'win32', home: 'C:\\Users\\test', env: { DSH_HOME: 'D:\\dsh' } }),
+      'D:\\dsh',
+    );
+    assert.equal(
+      resolveDshHome({ platform: 'win32', home: 'C:\\Users\\test', env: { APPDATA: 'C:\\Users\\test\\AppData\\Roaming' } }),
+      'C:\\Users\\test\\.dsh',
+    );
   });
 
   it('marks uncloned repos in executeProfile without throwing', () => {

@@ -16,10 +16,13 @@ import {
   atomicWriteFile,
   atomicWriteJson,
   readJsonUtf8,
+  readUserWorkspaceConfig,
   resolveWorkspaceRoot,
+  userConfigPath,
   WORKSPACE_CONFIG_FILE,
+  writeUserWorkspaceConfig,
 } from '../core/workspace.js';
-import { availableBuildTargets, resolveDshExecutable } from '../core/platform.js';
+import { availableBuildTargets, resolveDshExecutable, resolveDshHome } from '../core/platform.js';
 import { PROJECTS, projectDir } from '../core/projects.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -129,15 +132,14 @@ function resolvePaths(cliArgs) {
       process.env.ANTIGRAVITY_SKILLS_DIR ||
       join(home, '.gemini', 'config', 'skills'),
   );
-  const dshHome = resolve(
-    cliArgs.dshHome || process.env.DSH_HOME || join(home, '.dsh'),
-  );
+  const dshHome = resolveDshHome({ dshHome: cliArgs.dshHome });
   return {
     explicitWorkspace,
     workspaceRoot,
     mcpConfigPath,
     skillsDir,
     dshHome,
+    userConfigFile: userConfigPath(),
   };
 }
 
@@ -287,13 +289,15 @@ export async function runDoctor(cliArgs, log = console.log) {
   }));
   const presentCount = repoPresence.filter((r) => r.present).length;
   const wsCfgExists = existsSync(join(paths.workspaceRoot, WORKSPACE_CONFIG_FILE));
+  const userCfg = readUserWorkspaceConfig();
+  const userCfgOk = Boolean(userCfg?.workspaceRoot && existsSync(userCfg.workspaceRoot));
   checks.push({
     name: '2. Workspace & Sub-repos',
     status: presentCount > 0 ? 'pass' : 'warn',
     detail:
       `root=${paths.workspaceRoot} (${presentCount}/${PROJECTS.length} repos: ` +
       repoPresence.map((r) => `${r.key}=${r.present ? 'ok' : 'missing'}`).join(', ') +
-      `, ${WORKSPACE_CONFIG_FILE}=${wsCfgExists ? 'present' : 'absent'})`,
+      `, ${WORKSPACE_CONFIG_FILE}=${wsCfgExists ? 'present' : 'absent'}, userConfig=${userCfgOk ? paths.userConfigFile : 'missing'})`,
   });
 
   // 3. Antigravity MCP & Skills
@@ -480,7 +484,14 @@ export async function runSetup(cliArgs, log = console.log) {
     }
   }
 
-  // 4. Optional .kirara-workspace.json
+  // 4. Per-user workspace pointer (~/.kirara-dev/config.json) + optional .kirara-workspace.json
+  if (dryRun) {
+    actions.push(`[dry-run] Would write user workspace pointer ${paths.userConfigFile} -> ${paths.workspaceRoot}`);
+  } else {
+    writeUserWorkspaceConfig(paths.workspaceRoot);
+    actions.push(`Wrote user workspace pointer ${paths.userConfigFile} -> ${paths.workspaceRoot}`);
+  }
+
   const wsCfgPath = join(paths.workspaceRoot, WORKSPACE_CONFIG_FILE);
   if (cliArgs.writeWorkspaceConfig || (paths.explicitWorkspace && !existsSync(wsCfgPath))) {
     const repos = {};
