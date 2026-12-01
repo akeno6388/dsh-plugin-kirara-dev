@@ -1,0 +1,103 @@
+import { resolveWorkspaceRoot } from './workspace.js';
+import { resolveDshExecutable, spawnSafe } from './platform.js';
+import { handoffRoot, readLatestHandoff } from './handoff.js';
+import { clampText } from './budget.js';
+
+export const ALLOWED_DELEGATE_PROFILES = new Set(['headless-ro', 'headless-docs']);
+
+/**
+ * C2: Delegate a bounded read-only review or batch docs-sync task to headless DSH.
+ * Never invokes `agy` or `agy acp`; sets KIRARA_CALLER=antigravity to prevent re-entrancy.
+ */
+export async function executeDelegateDsh(args = {}, opts = {}) {
+  if (process.env.KIRARA_CALLER === 'antigravity') {
+    return {
+      ok: false,
+      error:
+        '防重入拦截：当前已处于 Antigravity 委派的 DSH 子进程中（KIRARA_CALLER=antigravity），禁止再次调用 kirara_delegate_dsh。',
+    };
+  }
+
+  const profile = String(args.profile || 'headless-ro').trim();
+  if (!ALLOWED_DELEGATE_PROFILES.has(profile)) {
+    return {
+      ok: false,
+      profile,
+      error: `不支持的 DSH profile：${profile}（仅允许 headless-ro 或 headless-docs）。`,
+    };
+  }
+
+  const task = String(args.task || '').trim();
+  if (!task) {
+    return {
+      ok: false,
+      profile,
+      error: 'task 不能为空：请提供要委派给 DeepSeek Harness 的具体任务描述。',
+    };
+  }
+
+  const base = resolveWorkspaceRoot(opts);
+  if (profile === 'headless-docs') {
+    const dirRoot = handoffRoot(base, opts);
+    const latest = readLatestHandoff(dirRoot);
+    if (latest && latest.status === 'open') {
+      return {
+        ok: false,
+        profile,
+        error:
+          `单写者锁拦截：当前工作区存在 status="open" 的交接任务（${latest.runId || latest.id}）。` +
+          '在外部实现者完成写入前，禁止委派可写 profile（headless-docs）并发修改文件。',
+      };
+    }
+  }
+
+  const dshInfo = resolveDshExecutable(opts);
+  if (!dshInfo.found) {
+    return {
+      ok: false,
+      profile,
+      error:
+        '未在本机找到 dsh 可执行文件。请确认已安装 DeepSeek Harness，或通过环境变量 DSH_BIN 指定路径。',
+    };
+  }
+
+  const permissionMode = profile === 'headless-ro' ? 'read-only' : 'workspace-write';
+  const dshArgs = [
+    '--profile',
+    profile,
+    '--permission-mode',
+    permissionMode,
+    '--approval-policy',
+    'never',
+    '-',
+  ];
+
+  const timeoutMs = Math.max(10000, Math.min(Number(args.timeoutMs) || 300000, 900000));
+  const budgetChars = opts.delegateBudgetChars ?? 6000;
+
+  const r = await spawnSafe(dshInfo.path, dshArgs, {
+    cwd: base,
+    timeoutMs,
+    stdinText: task,
+    env: {
+      KIRARA_CALLER: 'antigravity',
+      DSH_WORKSPACE: base,
+    },
+  });
+
+  const stdout = String(r.stdout || '').trim();
+  const stderr = String(r.stderr || '').trim();
+  const output = clampText(stdout || stderr, budgetChars);
+
+  return {
+    ok: r.ok,
+    profile,
+    permissionMode,
+    workspaceRoot: base,
+    ...(r.code == null ? {} : { exitCode: r.code }),
+    timedOut: r.timedOut,
+    durationMs: r.durationMs,
+    output,
+    ...(stderr && !r.ok ? { stderr: clampText(stderr, 1500) } : {}),
+  };
+}

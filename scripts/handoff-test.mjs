@@ -10,7 +10,7 @@
  * 跑法：node --no-warnings scripts/handoff-test.mjs
  * 退出码 0 = 全部通过。
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -121,8 +121,12 @@ writeFileSync(join(media, 'iosApp', 'README.md'), '# iosApp\n', 'utf8');
 // 假 gradlew：verifyBuild="rerun" 要在临时工作区里真的起一次进程（不碰真实仓库）。
 // 内容可被用例改写：exit 0 = 构建成功，exit 1 = 构建失败（用来验证「不一致」不会让 close 失败）。
 const fakeGradle = join(media, 'gradlew.bat');
-const writeFakeGradle = (code) =>
+const fakeGradleSh = join(media, 'gradlew');
+const writeFakeGradle = (code) => {
   writeFileSync(fakeGradle, `@echo off\r\necho fake gradle %*\r\nexit /b ${code}\r\n`, 'utf8');
+  writeFileSync(fakeGradleSh, `#!/bin/sh\necho "fake gradle $*"\nexit ${code}\n`, 'utf8');
+  if (process.platform !== 'win32') chmodSync(fakeGradleSh, 0o755);
+};
 writeFakeGradle(0);
 
 const registered = new Map();
@@ -181,11 +185,13 @@ try {
     check(existsSync(p) && statSync(p).isFile(), `open 写出 ${name}`, p);
   }
   check(existsSync(join(dir1, 'shots')) && statSync(join(dir1, 'shots')).isDirectory(), 'open 建出 shots/ 目录（第 5 个条目）');
+  check(existsSync(join(dir1, 'meta.json')) && statSync(join(dir1, 'meta.json')).isFile(), 'open 写出 meta.json（第 6 个条目）');
   check(
-    readdirSync(dir1).length === 5,
-    `目录条目 = ${readdirSync(dir1).length}（4 文件 + shots/）`,
+    readdirSync(dir1).length === 6,
+    `目录条目 = ${readdirSync(dir1).length}（5 文件 + shots/）`,
     readdirSync(dir1).join(', '),
   );
+  check(existsSync(join(handoffRoot, 'latest.json')), 'open 更新 handoffRoot/latest.json');
 
   const brief = readFileSync(join(dir1, 'brief.md'), 'utf8');
   const sectionTitles = [

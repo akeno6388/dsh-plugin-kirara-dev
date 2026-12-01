@@ -170,6 +170,7 @@ const cases = [
     {
       action: 'close',
       verifyBuild: 'rerun',
+      force: true,
       report: JSON.stringify({
         status: 'done',
         summary: '宿主派发回归：rerun 校验',

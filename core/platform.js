@@ -1,0 +1,394 @@
+/**
+ * Cross-platform capability matrix, DSH executable discovery, and process-tree-safe spawning.
+ */
+
+import { spawn, spawnSync } from 'node:child_process';
+import { createWriteStream, existsSync, readdirSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+export const PLATFORM_MATRIX = {
+  desktop: {
+    platforms: ['win32'],
+    label: 'WinUI 3 / .NET 10 (x64)',
+  },
+  api: {
+    platforms: ['win32', 'darwin'],
+    label: 'ASP.NET Core 10',
+  },
+  'media:android': {
+    platforms: ['win32', 'darwin'],
+    label: 'Android (Gradle)',
+  },
+  'media:ios-klib': {
+    platforms: ['win32', 'darwin'],
+    label: 'iOS klib (Kotlin/Native)',
+  },
+  'media:ios-framework': {
+    platforms: ['darwin'],
+    label: 'iOS shared.framework (macOS only)',
+  },
+  'media:ios': {
+    platforms: ['darwin'],
+    label: 'iOS Simulator + Xcode (macOS only)',
+  },
+};
+
+export function capabilityKeyFor(projectKey, target = 'auto') {
+  if (projectKey === 'desktop') return 'desktop';
+  if (projectKey === 'api') return 'api';
+  if (projectKey === 'media') {
+    const t = String(target || 'auto');
+    if (t === 'ios') return 'media:ios';
+    if (t === 'ios-framework') return 'media:ios-framework';
+    if (t === 'ios-klib') return 'media:ios-klib';
+    return 'media:android';
+  }
+  return projectKey;
+}
+
+export function isTargetSupported(projectKey, target = 'auto', platform = process.platform) {
+  const key = capabilityKeyFor(projectKey, target);
+  const spec = PLATFORM_MATRIX[key];
+  if (!spec) {
+    return {
+      supported: false,
+      capabilityKey: key,
+      supportedPlatforms: [],
+      hostPlatform: platform,
+      label: key,
+      reason: `未知构建目标: ${key}`,
+    };
+  }
+  const supported = spec.platforms.includes(platform);
+  return {
+    supported,
+    capabilityKey: key,
+    supportedPlatforms: spec.platforms,
+    hostPlatform: platform,
+    label: spec.label,
+    reason: supported
+      ? ''
+      : `${spec.label} 仅支持 ${spec.platforms.join(' / ')}，当前平台为 ${platform}`,
+  };
+}
+
+export function availableBuildTargets(platform = process.platform) {
+  return Object.entries(PLATFORM_MATRIX).map(([key, spec]) => {
+    const [project, target] = key.includes(':') ? key.split(':') : [key, 'default'];
+    return {
+      project,
+      target,
+      capabilityKey: key,
+      label: spec.label,
+      supported: spec.platforms.includes(platform),
+      supportedPlatforms: spec.platforms,
+    };
+  });
+}
+
+function isFile(p) {
+  try {
+    return statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function nvmVersionDirs(nvmBase) {
+  if (!existsSync(nvmBase)) return [];
+  try {
+    return readdirSync(nvmBase, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => e.name)
+      .sort()
+      .reverse()
+      .map((name) => join(nvmBase, name, 'bin'));
+  } catch {
+    return [];
+  }
+}
+
+function fnmVersionDirs(fnmBase) {
+  if (!existsSync(fnmBase)) return [];
+  try {
+    return readdirSync(fnmBase, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => join(fnmBase, e.name, 'installation', 'bin'));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Resolve the local `dsh` executable across Windows and macOS (including GUI processes with stripped PATH).
+ */
+export function resolveDshExecutable(options = {}) {
+  const env = options.env || process.env;
+  const platform = options.platform || process.platform;
+  const home = options.home || env.HOME || env.USERPROFILE || homedir();
+
+  const override = String(options.dshBin || env.DSH_BIN || '').trim();
+  if (override) {
+    return {
+      found: existsSync(override),
+      path: override,
+      source: 'DSH_BIN',
+      isCmdShim: /\.(cmd|bat)$/i.test(override),
+    };
+  }
+
+  if (platform === 'win32') {
+    if (!options.skipWhere) {
+      try {
+        const res = spawnSync('where.exe', ['dsh'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+        if (res.status === 0 && res.stdout) {
+          const candidates = res.stdout
+            .split(/\r?\n/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          const preferred =
+            candidates.find((c) => /\.exe$/i.test(c) && existsSync(c)) ||
+            candidates.find((c) => /\.(cmd|bat)$/i.test(c) && existsSync(c)) ||
+            candidates.find((c) => existsSync(c));
+          if (preferred) {
+            return {
+              found: true,
+              path: preferred,
+              source: 'where.exe',
+              isCmdShim: /\.(cmd|bat)$/i.test(preferred),
+            };
+          }
+        }
+      } catch {
+        /* fall through to PATH scan */
+      }
+    }
+    const pathDirs = String(env.PATH || env.Path || '')
+      .split(';')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const names = ['dsh.exe', 'dsh.cmd', 'dsh.bat', 'dsh'];
+    for (const dir of pathDirs) {
+      for (const name of names) {
+        const candidate = join(dir, name);
+        if (isFile(candidate)) {
+          return {
+            found: true,
+            path: candidate,
+            source: 'PATH',
+            isCmdShim: /\.(cmd|bat)$/i.test(candidate),
+          };
+        }
+      }
+    }
+    return { found: false, path: '', source: 'not_found', isCmdShim: false };
+  }
+
+  const pathDirs = String(env.PATH || '')
+    .split(':')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const extraDirs = [
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    join(home, '.npm-global', 'bin'),
+    join(home, '.volta', 'bin'),
+    join(home, '.local', 'bin'),
+    ...nvmVersionDirs(join(home, '.nvm', 'versions', 'node')),
+    ...fnmVersionDirs(join(home, '.local', 'share', 'fnm', 'node-versions')),
+    ...fnmVersionDirs(join(home, 'Library', 'Application Support', 'fnm', 'node-versions')),
+    '/Applications/EduWork-ECNU.app/Contents/Resources/product/d/node_modules/.bin',
+  ];
+
+  const seen = new Set();
+  for (const dir of [...pathDirs, ...extraDirs]) {
+    if (!dir || seen.has(dir)) continue;
+    seen.add(dir);
+    const candidate = join(dir, 'dsh');
+    if (isFile(candidate)) {
+      return {
+        found: true,
+        path: candidate,
+        source: pathDirs.includes(dir) ? 'PATH' : 'well_known_dir',
+        isCmdShim: false,
+      };
+    }
+  }
+
+  return { found: false, path: '', source: 'not_found', isCmdShim: false };
+}
+
+/**
+ * Terminate a child process and its entire process tree.
+ */
+export function killProcessTree(child, platform = process.platform, graceMs = 1500) {
+  if (!child || !child.pid) return;
+  if (platform === 'win32') {
+    try {
+      spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+        timeout: 5000,
+      });
+      return;
+    } catch {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+  }
+  try {
+    process.kill(-child.pid, 'SIGTERM');
+  } catch {
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      /* ignore */
+    }
+  }
+  const hard = setTimeout(() => {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        /* ignore */
+      }
+    }
+  }, graceMs);
+  if (typeof hard.unref === 'function') hard.unref();
+}
+
+/**
+ * Safe subprocess execution with timeout process-tree cleanup and optional UTF-8 stdin piping.
+ */
+export function spawnSafe(cmd, args = [], opts = {}) {
+  const platform = opts.platform || process.platform;
+  const timeoutMs = opts.timeoutMs ?? 120000;
+  const cwd = opts.cwd;
+  const env = opts.env ? { ...process.env, ...opts.env } : { ...process.env };
+  const useShell = opts.shell ?? (platform === 'win32' && /\.(cmd|bat)$/i.test(cmd));
+  const useDetached = opts.detached ?? (platform !== 'win32' && timeoutMs > 0);
+
+  return new Promise((res) => {
+    const started = Date.now();
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    let timedOut = false;
+    let child;
+    let timer = null;
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      res({ ...result, durationMs: Date.now() - started });
+    };
+
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        killProcessTree(child, platform, opts.killGraceMs ?? 1500);
+        finish({ ok: false, code: null, timedOut: true, stdout, stderr });
+      }, timeoutMs);
+    }
+
+    try {
+      child = spawn(cmd, args, {
+        cwd,
+        shell: useShell,
+        detached: useDetached,
+        windowsHide: true,
+        env,
+        stdio: [opts.stdinText !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      finish({ ok: false, code: null, timedOut: false, stdout, stderr: String(err?.message ?? err) });
+      return;
+    }
+
+    if (opts.stdinText !== undefined && child.stdin) {
+      try {
+        child.stdin.on('error', () => {});
+        child.stdin.end(String(opts.stdinText), 'utf8');
+      } catch {
+        /* ignore */
+      }
+    }
+
+    child.stdout?.on('data', (b) => {
+      stdout += b.toString('utf8');
+    });
+    child.stderr?.on('data', (b) => {
+      stderr += b.toString('utf8');
+    });
+    child.on('error', (err) => {
+      finish({ ok: false, code: null, timedOut, stdout, stderr: stderr + String(err?.message ?? err) });
+    });
+    child.on('close', (code) => {
+      finish({ ok: !timedOut && code === 0, code, timedOut, stdout, stderr });
+    });
+  });
+}
+
+/** Run a process with .NET telemetry/nologo defaults and collect UTF-8 stdout/stderr. */
+export function runProcess(cmd, args, cwd, timeoutMs, extraEnv) {
+  return spawnSafe(cmd, args, {
+    cwd,
+    timeoutMs,
+    env: {
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1',
+      DOTNET_NOLOGO: '1',
+      ...(extraEnv ?? {}),
+    },
+  });
+}
+
+/** Run a process and pipe raw binary stdout into `outFile` (e.g. `adb exec-out screencap -p`). */
+export function runProcessToFile(cmd, args, cwd, timeoutMs, outFile) {
+  return new Promise((res) => {
+    const started = Date.now();
+    let stderr = '';
+    let settled = false;
+    let child;
+    let stream;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      res({ ...result, durationMs: Date.now() - started });
+    };
+    const timer = setTimeout(() => {
+      killProcessTree(child, process.platform);
+      try {
+        stream?.end();
+      } catch {
+        /* ignore */
+      }
+      finish({ ok: false, code: null, timedOut: true, stderr });
+    }, timeoutMs);
+    try {
+      stream = createWriteStream(outFile);
+      child = spawn(cmd, args, { cwd, windowsHide: true, env: { ...process.env } });
+    } catch (err) {
+      finish({ ok: false, code: null, timedOut: false, stderr: String(err?.message ?? err) });
+      return;
+    }
+    child.stdout?.pipe(stream);
+    child.stderr?.on('data', (b) => {
+      stderr += b.toString('utf8');
+    });
+    child.on('error', (err) => {
+      finish({ ok: false, code: null, timedOut: false, stderr: stderr + String(err?.message ?? err) });
+    });
+    child.on('close', (code) => {
+      stream?.end(() => finish({ ok: code === 0, code, timedOut: false, stderr }));
+    });
+  });
+}

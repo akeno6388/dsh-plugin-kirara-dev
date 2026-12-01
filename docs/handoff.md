@@ -285,6 +285,16 @@ kirara_handoff({ action: 'close', runId: 'KH-20261127-1807', report, verifyBuild
    必须写清越界内容，由 DSH 侧决定是否回滚；
 3. 交接目录被删了 ⇒ `close` 会明确报「run 目录不存在」，不要凭空造一份 report.json。
 
+## 方案 A 零粘贴状态机（`latest.json` / `meta.json` / `receipt.json`）
+
+除了兼容旧版手动粘贴 `report` 字符串的用法外，现在支持通过工作区交接目录（默认 `<workspaceRoot>/.kirara-dev/handoff/`，读侧兼容 `<workspaceRoot>/.kirara-handoff/`）下的状态机实现零粘贴接力：
+
+1. **`open`**：`kirara_handoff(open)` 在写出 `brief.md` / `brief.json` / `prompt.md` / `README.txt` / `shots/` 的同时，原子写入 `<runId>/meta.json`（`status: "open"`、`openedOn`）并更新根目录 `latest.json`。
+2. **`/kirara-pickup`**：Antigravity 通过 MCP 工具 `kirara_handoff_pickup` 读取当前 `status="open"` 的任务（若最新任务非 `open` 则拒绝接取，防止误读旧单）。
+3. **提交回执**：Antigravity 完成修改与构建/截图后，调用 `kirara_handoff_submit_receipt`（或按 schema 直接原子写入 `<runId>/receipt.json` 并更新 `meta.json` / `latest.json`），将状态推进为 `ready_to_close`，并记录 `executedOn`（`win32` / `darwin`）与工作区 POSIX 相对路径。
+4. **零粘贴 `close`**：DSH 调用 `kirara_handoff(close)` 且省略 `report` 参数时，自动读取 `<runId>/receipt.json` 进行校验与落盘，并将 `meta.json` 与 `latest.json` 状态推进为 `closed`（已关闭任务再次 `close` 会被拦截，除非显式传 `force: true`）。
+5. **跨平台 `verifyBuild="rerun"`**：当回执改动涉及当前平台不支持构建的目标（例如在 macOS 上校验 Windows 侧 `desktop` 改动，或在 Windows 上校验 `ios`）时，`dshRerun` 记录 `status: "skipped_unsupported_platform"`，不误判为构建失败或回执不一致。
+
 ## 与既有链路的关系
 
 - `kirara_start`：`kirara_route` 已并入它（`detail="route"`），两者与 `kirara_handoff(open)` 共用

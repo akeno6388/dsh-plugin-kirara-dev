@@ -1,0 +1,23 @@
+---
+name: kirara-dsh
+description: 在 Antigravity 中按方案 C2 将只读代码审查或批量文档同步任务委派给本地无头 DeepSeek Harness（DSH）。当用户输入 /kirara-dsh 或需要 DeepSeek 执行只读审查/文档同步时触发。
+---
+
+# Kirara 无头 DSH 委派（方案 C2）
+
+## 适用场景
+当你在 Antigravity 中主控开发，需要借助 DeepSeek Harness（DSH）的 `kirara-dev` 上下文执行以下两类受控任务时使用：
+1. **只读代码审查 / 影响面排查**（`profile="headless-ro"`，默认）：只读沙箱，零写入风险。
+2. **批量技术栈文档同步**（`profile="headless-docs"`）：可写工作区，仅用于批量更新 `docs/技术栈文档/*.md` 或 `README.md`。
+
+## 硬约束
+- **严禁重入**：该工具已内置 `KIRARA_CALLER=antigravity` 防重入锁；若处于被委派的 DSH 子进程中会直接拦截。
+- **单写者锁**：当存在 `status="open"` 的 Scheme A 交接任务时，`headless-docs` 会被拦截，请先完成并提交当前 handoff 回执。
+- **禁止循环调用**：绝不尝试让 DSH 反向拉起 `agy`。
+
+## 执行步骤
+1. 先用 `kirara_docs` / `kirara_profile` 明确范围与目标仓库。
+2. 调用 `kirara-dev` MCP 的 `kirara_delegate_dsh`：
+   - 只读审查：`{ "profile": "headless-ro", "task": "<明确的审查范围与输出要求>" }`
+   - 文档同步：`{ "profile": "headless-docs", "task": "<明确改动文件清单与章节要求>" }`
+3. 汇总 DSH 返回的 `output` 并向用户报告结果；如为 `headless-docs`，提醒复核文档 diff。

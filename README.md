@@ -936,6 +936,31 @@ media 的 iOS 侧把这条约定做得更彻底：`kirara_ui` 直接截当前屏
 **想改插件代码，怎么让改动生效？**
 见[本地开发](docs/local-development.md)。
 
+## 双向协作（A + C）与跨 Windows / macOS 新机一键配置
+
+在保留全部 DSH 插件能力与 11 个工具向后兼容的基础上，本仓库支持 **DSH ↔ Antigravity 双向协作**（`win32` + `darwin`）：
+
+1. **方案 A（DSH 主控 → Antigravity 零粘贴文件接力）**
+   - `kirara_handoff(open)` 原子写入 `<handoffDir>/latest.json` 与 `<runId>/meta.json`（`status="open"`）；
+   - 在 Antigravity 中输入 `/kirara-pickup`（见 `skills/kirara-pickup/SKILL.md`），通过 `kirara_handoff_pickup` 接取任务，完成后调用 `kirara_handoff_submit_receipt` 写入 `receipt.json` 并推进状态为 `ready_to_close`；
+   - 回到 DSH 说“收尾”，`kirara_handoff(close)` 省略 `report` 参数时自动读取 `receipt.json` 并推进至 `closed`。
+   - **红线**：DSH 侧绝不自动拉起 `agy` / `agy acp`，坚持文件契约 + 人类触发 `/kirara-pickup`。
+2. **方案 C（Antigravity 主控 → 直调核心 C1 + 无头委派 DSH C2）**
+   - **C1（零模型延迟）**：纯业务逻辑已抽离至不依赖 Cordis 的 `core/`，通过零依赖 stdio MCP Server（`mcp/server.js`）向 Antigravity 暴露 `kirara_profile`、`kirara_docs`、`kirara_start`、`kirara_build`、`kirara_docsync`、`kirara_handoff_pickup`、`kirara_handoff_submit_receipt`、`kirara_handoff_status`。
+   - **C2（多模型委派）**：`mcp/server.js` 暴露 `kirara_delegate_dsh`，通过 stdin 安全调用 `dsh --profile <headless-ro|headless-docs>`（配套模板在 `profiles/headless-*.patch.yml` 与 `skills/kirara-dsh/SKILL.md`），内置 `KIRARA_CALLER=antigravity` 防重入锁与 `open` 交接单写者锁。
+3. **双端平台能力矩阵**
+   - `desktop`（WinUI 3 / .NET 10）：仅 `win32`；
+   - `media:ios` / `media:ios-framework`：仅 `darwin`；
+   - `media:ios-klib`、`media:android`、`api`：`win32` + `darwin`。
+   - 跨平台触发不支持的构建目标时返回 `status: "skipped_unsupported_platform"`，不误报构建失败。
+4. **新机一键配置与自检**
+   ```bash
+   npm run setup    # 等价于 node bin/kirara-setup.js
+   npm run doctor   # 5 项只读自检（含 mcp/server.js 实机 stdio 握手）
+   ```
+   - 自动合并 Antigravity `mcp_config.json`（保留现有配置并生成 `.bak` 备份）、复制 `kirara-pickup` / `kirara-dsh` Skills、部署 `headless-ro` / `headless-docs` DSH profile。
+   - **忽略规则建议**：请将 `.kirara-dev/`（或自定义的 `.kirara-handoff/`）与 `.kirara-workspace.json` 加入各工作区/全局 `.gitignore`（或 `.git/info/exclude`），避免临时交接文件入库。
+
 ## 文档
 
 - [架构与项目画像](docs/architecture.md) —— 十一个工具的实现、分章文档层、路由判定信号、文档同步规则、发布链路、`PROJECTS` 常量怎么维护

@@ -174,7 +174,12 @@ export function inspect() {
   //    locale/*.json 提供插件列表里的标题与描述，漂移了不会报错、只会静默显示旧文案，
   //    所以必须逐字节比。
   const mismatches = [];
-  for (const rel of ['package.json', 'lib/index.js', 'lib/impl.js', 'lib/update.js', 'lib/build-info.js', 'lib/client.js', 'cordis.patch.yml', 'README.md', 'locale/en.json', 'locale/zh.json']) {
+  const coreFiles = existsSync(join(pluginDir, 'core'))
+    ? readdirSync(join(pluginDir, 'core'))
+        .filter((f) => f.endsWith('.js'))
+        .map((f) => `core/${f}`)
+    : [];
+  for (const rel of ['package.json', 'lib/index.js', 'lib/impl.js', 'lib/update.js', 'lib/build-info.js', 'lib/client.js', ...coreFiles, 'cordis.patch.yml', 'README.md', 'locale/en.json', 'locale/zh.json']) {
     const deployed = join(installedDir, rel);
     if (!existsSync(deployed)) {
       mismatches.push(`${rel} 缺失`);

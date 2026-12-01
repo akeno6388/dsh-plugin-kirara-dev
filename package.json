@@ -5,6 +5,15 @@
   "description": "Kirara 多端项目开发流程编排插件：解读文档 → 提问定路线 → 开发 → 构建验证 → 实机验证清单（UI 走实时视觉环：MCP 截图/点按 + 迭代闭环，再截图复核）→ 文档同步 → 打包发布（版本号 / _v 命名 / SHA256 + README 门禁）→ 总结",
   "type": "module",
   "main": "lib/index.js",
+  "bin": {
+    "kirara-setup": "bin/kirara-setup.js",
+    "kirara-mcp": "mcp/server.js"
+  },
+  "scripts": {
+    "setup": "node bin/kirara-setup.js",
+    "doctor": "node bin/kirara-setup.js --doctor",
+    "test": "node --test tests/*.test.mjs"
+  },
   "exports": {
     ".": {
       "default": "./lib/index.js"
@@ -16,6 +25,11 @@
   },
   "files": [
     "lib/",
+    "core/",
+    "mcp/",
+    "bin/",
+    "profiles/",
+    "skills/",
     "cordis.patch.yml",
     "locale/*.json",
     "README.md"

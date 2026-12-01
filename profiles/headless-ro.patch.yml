@@ -1,0 +1,26 @@
+# DSH Headless Read-Only Profile (Scheme C2)
+# Verified against DSH 0.2.2-rc.3 (@deepseek-ai/dsh-base & @deepseek-ai/dsh-headless)
+# Used by Antigravity via kirara_delegate_dsh(profile="headless-ro") for code review,
+# architecture analysis, and cross-repo inspection without file write risk.
+
+- id: sandbox-policy
+  config:
+    mode: read-only
+    workspaceRoot: !!js process.env.DSH_WORKSPACE || process.cwd()
+
+- id: approval
+  config:
+    policy: never
+
+- id: tool-bash
+  disabled: true
+
+- id: tool-pwsh
+  disabled: true
+
+- id: tool-jobs
+  disabled: true
+
+- id: kirara-dev
+  config:
+    workspaceRoot: ''
