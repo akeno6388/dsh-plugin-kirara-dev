@@ -7,6 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { executeDelegateDsh } from '../core/delegate.js';
 import { executeHandoffOpen } from '../core/handoff.js';
+import { ensureNodeInPath } from '../core/platform.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
@@ -220,5 +221,43 @@ describe('mcp/server.js & core/delegate.js', () => {
     assert.equal(parsed.caller, 'antigravity');
     assert.equal(parsed.ws, ws);
     assert.equal(parsed.stdin, '请只读审查 Kirara_Media');
+  });
+
+  it('injects dirname(process.execPath) into PATH and launches #!/usr/bin/env node dsh without node in PATH', async () => {
+    const ws = makeWorkspace();
+    const binDir = mkdtempSync(join(tmpdir(), 'kirara-shebang-dsh-'));
+    temps.push(binDir);
+    const shebangDsh = join(binDir, 'dsh');
+    writeFileSync(
+      shebangDsh,
+      `#!/usr/bin/env node\nlet stdin='';process.stdin.on('data',c=>stdin+=c);process.stdin.on('end',()=>{console.log(JSON.stringify({execPath:process.execPath,path:process.env.PATH||process.env.Path||'',stdin}));});\n`,
+      'utf8',
+    );
+    if (process.platform !== 'win32') {
+      chmodSync(shebangDsh, 0o755);
+    }
+
+    const strippedPath = process.platform === 'win32' ? 'C:\\Windows\\System32' : '/usr/bin:/bin';
+    const res = await executeDelegateDsh(
+      { profile: 'headless-ro', task: 'ready' },
+      { workspaceRoot: ws, dshBin: shebangDsh, env: { PATH: strippedPath } },
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.exitCode, 0);
+    const parsed = JSON.parse(res.output);
+    assert.equal(parsed.stdin, 'ready');
+    assert.ok(parsed.path.includes(dirname(process.execPath)));
+
+    // Cross-platform PATH helper checks (Windows Path/PATH casing & no duplicates)
+    const winEnv = ensureNodeInPath({ Path: 'C:\\Windows\\System32' }, 'C:\\Program Files\\nodejs\\node.exe', 'win32');
+    assert.equal(winEnv.Path, 'C:\\Program Files\\nodejs;C:\\Windows\\System32');
+    assert.equal('PATH' in winEnv, false);
+
+    const winDedup = ensureNodeInPath(
+      { Path: 'c:\\program files\\nodejs;C:\\Windows\\System32' },
+      'C:\\Program Files\\nodejs\\node.exe',
+      'win32',
+    );
+    assert.equal(winDedup.Path, 'c:\\program files\\nodejs;C:\\Windows\\System32');
   });
 });

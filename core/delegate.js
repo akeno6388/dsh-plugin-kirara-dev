@@ -1,5 +1,5 @@
 import { resolveWorkspaceRoot } from './workspace.js';
-import { resolveDshExecutable, spawnSafe } from './platform.js';
+import { resolveDshExecutable, resolveNodeScriptLaunch, spawnSafe } from './platform.js';
 import { handoffRoot, readLatestHandoff } from './handoff.js';
 import { clampText } from './budget.js';
 
@@ -74,12 +74,14 @@ export async function executeDelegateDsh(args = {}, opts = {}) {
 
   const timeoutMs = Math.max(10000, Math.min(Number(args.timeoutMs) || 300000, 900000));
   const budgetChars = opts.delegateBudgetChars ?? 6000;
+  const launch = resolveNodeScriptLaunch(dshInfo.path, dshArgs);
 
-  const r = await spawnSafe(dshInfo.path, dshArgs, {
+  const r = await spawnSafe(launch.cmd, launch.args, {
     cwd: base,
     timeoutMs,
     stdinText: task,
     env: {
+      ...(opts.env || {}),
       KIRARA_CALLER: 'antigravity',
       DSH_WORKSPACE: base,
     },

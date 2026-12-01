@@ -12,6 +12,16 @@
   config:
     policy: never
 
+- id: permission
+  config:
+    defaultPreset: workspace-write
+    presets:
+      workspace-write:
+        sandbox: workspace-write
+        approval: never
+        name: workspace-write
+        description: Headless workspace-write docs-sync profile.
+
 - id: tool-jobs
   disabled: true
 

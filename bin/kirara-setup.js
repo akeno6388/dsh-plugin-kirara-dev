@@ -3,9 +3,11 @@ import { spawn, spawnSync } from 'node:child_process';
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  symlinkSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -334,7 +336,9 @@ export async function runDoctor(cliArgs, log = console.log) {
   // 5. DSH & Headless Profiles
   const dshInfo = resolveDshExecutable();
   const missingProfiles = HEADLESS_PROFILES.filter(
-    (p) => !existsSync(join(paths.dshHome, 'profiles', p, 'cordis.patch.yml')),
+    (p) =>
+      !existsSync(join(paths.dshHome, 'profiles', p, 'cordis.patch.yml')) ||
+      !existsSync(join(paths.dshHome, 'profiles', p, 'package.json')),
   );
   const dshStatus =
     dshInfo.found && missingProfiles.length === 0
@@ -431,7 +435,9 @@ export async function runSetup(cliArgs, log = console.log) {
     const srcPatch = join(REPO_ROOT, 'profiles', `${profile}.patch.yml`);
     const profileDir = join(paths.dshHome, 'profiles', profile);
     const dstPatch = join(profileDir, 'cordis.patch.yml');
-    const dstProfileJson = join(profileDir, 'profile.json');
+    const dstPkgJson = join(profileDir, 'package.json');
+    const scopeDir = join(profileDir, 'node_modules', '@kirara');
+    const pluginLink = join(scopeDir, 'dsh-plugin-kirara-dev');
     if (dryRun) {
       actions.push(`[dry-run] Would deploy DSH profile ${profile} -> ${profileDir}`);
     } else {
@@ -441,14 +447,34 @@ export async function runSetup(cliArgs, log = console.log) {
         copyFileSync(dstPatch, `${dstPatch}.bak`);
       }
       atomicWriteFile(dstPatch, patchText);
-      if (!existsSync(dstProfileJson)) {
-        atomicWriteJson(dstProfileJson, {
-          bundles: [
-            '@deepseek-ai/dsh-base',
-            '@deepseek-ai/dsh-headless',
-            '@kirara/dsh-plugin-kirara-dev',
-          ],
+      if (!existsSync(dstPkgJson)) {
+        atomicWriteJson(dstPkgJson, {
+          name: `dsh-profile-${profile}`,
+          private: true,
+          dependencies: {
+            '@kirara/dsh-plugin-kirara-dev': `file:${REPO_ROOT}`,
+          },
+          dsh: {
+            profile: {
+              bundles: [
+                '@deepseek-ai/dsh-base',
+                '@deepseek-ai/dsh-headless',
+                '@kirara/dsh-plugin-kirara-dev',
+              ],
+            },
+          },
         });
+      }
+      let linkExists = false;
+      try {
+        lstatSync(pluginLink);
+        linkExists = true;
+      } catch {
+        linkExists = false;
+      }
+      if (!linkExists) {
+        mkdirSync(scopeDir, { recursive: true });
+        symlinkSync(REPO_ROOT, pluginLink, process.platform === 'win32' ? 'junction' : 'dir');
       }
       actions.push(`Deployed DSH profile ${profile} -> ${profileDir}`);
     }

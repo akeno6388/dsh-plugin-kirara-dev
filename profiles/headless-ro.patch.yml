@@ -12,6 +12,16 @@
   config:
     policy: never
 
+- id: permission
+  config:
+    defaultPreset: read-only
+    presets:
+      read-only:
+        sandbox: read-only
+        approval: never
+        name: read-only
+        description: Headless read-only review profile.
+
 - id: tool-bash
   disabled: true
 

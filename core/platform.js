@@ -3,9 +3,18 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
-import { createWriteStream, existsSync, readdirSync, statSync } from 'node:fs';
+import {
+  closeSync,
+  createWriteStream,
+  existsSync,
+  openSync,
+  readdirSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 
 export const PLATFORM_MATRIX = {
   desktop: {
@@ -93,6 +102,103 @@ function isFile(p) {
   } catch {
     return false;
   }
+}
+
+function hasNodeShebang(filePath) {
+  let fd;
+  try {
+    fd = openSync(filePath, 'r');
+    const buf = Buffer.alloc(256);
+    const bytesRead = readSync(fd, buf, 0, buf.length, 0);
+    const head = buf.toString('utf8', 0, bytesRead);
+    const firstLine = head.split(/\r?\n/, 1)[0] || '';
+    return /^#!\s*\/usr\/bin\/env\s+(?:-S\s+)?node(?:\s|$)/.test(firstLine);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+/**
+ * Ensure `dirname(execPath)` is prepended to `PATH` (handling Windows `Path`/`PATH` casing).
+ */
+export function ensureNodeInPath(env = process.env, execPath = process.execPath, platform = process.platform) {
+  const next = { ...env };
+  const pathImpl = platform === 'win32' ? win32 : posix;
+  const execDir = execPath ? pathImpl.dirname(execPath) : '';
+  if (!execDir) return next;
+
+  const delim = platform === 'win32' ? ';' : ':';
+  const pathKeys =
+    platform === 'win32'
+      ? Object.keys(next).filter((k) => k.toLowerCase() === 'path')
+      : ['PATH'];
+
+  const targetKey =
+    platform === 'win32'
+      ? pathKeys.includes('PATH')
+        ? 'PATH'
+        : pathKeys[0] || 'PATH'
+      : 'PATH';
+
+  const rawValue = String(next[targetKey] ?? '');
+  if (platform === 'win32') {
+    for (const k of pathKeys) {
+      if (k !== targetKey) delete next[k];
+    }
+  }
+
+  const parts = rawValue
+    .split(delim)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const normalizeEntry = (p) => {
+    const trimmed = p.replace(/[\\/]+$/, '') || p;
+    return platform === 'win32' ? trimmed.toLowerCase() : trimmed;
+  };
+  const targetNorm = normalizeEntry(execDir);
+  if (!parts.some((p) => normalizeEntry(p) === targetNorm)) {
+    next[targetKey] = [execDir, ...parts].join(delim);
+  } else if (!(targetKey in next)) {
+    next[targetKey] = rawValue;
+  }
+
+  return next;
+}
+
+/**
+ * If `executablePath` (or its realpath target) is a `.js`/`.mjs`/`.cjs` file or has a
+ * `#!/usr/bin/env node` shebang, launch it directly via `execPath` instead of relying on `/usr/bin/env`.
+ */
+export function resolveNodeScriptLaunch(executablePath, args = [], execPath = process.execPath) {
+  if (!executablePath || /\.(cmd|bat|exe)$/i.test(executablePath)) {
+    return { cmd: executablePath, args, isNodeScript: false, resolvedPath: executablePath };
+  }
+  let resolvedPath = executablePath;
+  try {
+    resolvedPath = realpathSync(executablePath);
+  } catch {
+    resolvedPath = executablePath;
+  }
+  const isJsExt = /\.(js|mjs|cjs)$/i.test(resolvedPath);
+  const isNodeScript = isJsExt || hasNodeShebang(resolvedPath);
+  if (isNodeScript) {
+    return {
+      cmd: execPath,
+      args: [resolvedPath, ...args],
+      isNodeScript: true,
+      resolvedPath,
+    };
+  }
+  return { cmd: executablePath, args, isNodeScript: false, resolvedPath };
 }
 
 function nvmVersionDirs(nvmBase) {
@@ -271,7 +377,8 @@ export function spawnSafe(cmd, args = [], opts = {}) {
   const platform = opts.platform || process.platform;
   const timeoutMs = opts.timeoutMs ?? 120000;
   const cwd = opts.cwd;
-  const env = opts.env ? { ...process.env, ...opts.env } : { ...process.env };
+  const rawEnv = opts.env ? { ...process.env, ...opts.env } : { ...process.env };
+  const env = ensureNodeInPath(rawEnv, opts.execPath || process.execPath, platform);
   const useShell = opts.shell ?? (platform === 'win32' && /\.(cmd|bat)$/i.test(cmd));
   const useDetached = opts.detached ?? (platform !== 'win32' && timeoutMs > 0);
 

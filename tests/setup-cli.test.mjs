@@ -70,7 +70,10 @@ describe('bin/kirara-setup.js', () => {
     assert.ok(existsSync(join(skillsDir, 'kirara-pickup', '.kirara-source.json')));
     assert.ok(existsSync(join(skillsDir, 'kirara-dsh', 'SKILL.md')));
     assert.ok(existsSync(join(dshHome, 'profiles', 'headless-ro', 'cordis.patch.yml')));
+    assert.ok(existsSync(join(dshHome, 'profiles', 'headless-ro', 'package.json')));
+    assert.ok(existsSync(join(dshHome, 'profiles', 'headless-ro', 'node_modules', '@kirara', 'dsh-plugin-kirara-dev', 'package.json')));
     assert.ok(existsSync(join(dshHome, 'profiles', 'headless-docs', 'cordis.patch.yml')));
+    assert.ok(existsSync(join(dshHome, 'profiles', 'headless-docs', 'package.json')));
     assert.ok(existsSync(join(ws, '.kirara-workspace.json')));
 
     // 3. Doctor exits 0 with passing live MCP handshake
