@@ -24,18 +24,18 @@
  *   node scripts/deploy.mjs --disable  # 反挂（排查用：隔离插件时不必手改 JSON）
  *
  * 可用环境变量覆盖：
- *   DSH_HOME               默认 %USERPROFILE%\.dsh
- *   DSH_PROFILE            默认 desktop
+ *   DSH_HOME               默认按 resolveDshHome() 探测（EduWork-ECNU 数据目录 → %APPDATA%\eduwork-chatecnu-electron\dsh → ~/.dsh）
+ *   DSH_PROFILE_DIR        profile 的绝对目录（DSH 会话里自动给出，名字可能带序号：desktop-017）
+ *   DSH_PROFILE            默认 desktop（找不到同名目录时按 desktop* 前缀发现）
  *   DSH_PNPM               pnpm.cjs 绝对路径（默认自动在 DeepSeek Harness 里找）
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveDshHome } from '../core/platform.js';
+import { eduworkInstallRoots, resolveDshHome } from '../core/platform.js';
 
 export const PLUGIN_NAME = '@kirara/dsh-plugin-kirara-dev';
 /** 必须由宿主 runtime resolution 提供、绝不能落进 profile 的包。 */
@@ -45,29 +45,57 @@ export const pluginDir = dirname(dirname(fileURLToPath(import.meta.url)));
 
 export function resolvePaths() {
   const dshHome = resolveDshHome();
-  let profileName = process.env.DSH_PROFILE || '';
-  if (!profileName) {
-    const profilesRoot = join(dshHome, 'profiles');
-    if (existsSync(join(profilesRoot, 'desktop'))) {
-      profileName = 'desktop';
+  const profilesRoot = join(dshHome, 'profiles');
+  // DSH 会话里直接给出 profile 的真实目录（桌面包会给目录加版本序号：desktop → desktop-017），
+  // 它比「按名字猜」更可靠，优先采用。
+  const explicitDir = String(process.env.DSH_PROFILE_DIR || '').trim();
+  let profileName = '';
+  if (explicitDir && existsSync(explicitDir)) {
+    profileName = basename(explicitDir);
+  } else {
+    const named = String(process.env.DSH_PROFILE || '').trim();
+    if (named && existsSync(join(profilesRoot, named))) {
+      profileName = named;
     } else if (existsSync(profilesRoot)) {
       try {
         const desktopLike = readdirSync(profilesRoot, { withFileTypes: true })
           .filter((e) => e.isDirectory() && /^desktop/i.test(e.name))
           .map((e) => e.name)
           .sort();
-        profileName = desktopLike[0] || 'desktop';
+        profileName = desktopLike[0] || named || 'desktop';
       } catch {
-        profileName = 'desktop';
+        profileName = named || 'desktop';
       }
     } else {
-      profileName = 'desktop';
+      profileName = named || 'desktop';
     }
   }
-  const profileDir = join(dshHome, 'profiles', profileName);
+  const profileDir = join(profilesRoot, profileName);
   const profileNodeModules = join(profileDir, 'node_modules');
   const installedDir = join(profileNodeModules, ...PLUGIN_NAME.split('/'));
   return { dshHome, profileName, profileDir, profileNodeModules, installedDir };
+}
+
+/** EduWork-ECNU 自带的 pnpm 候选（槽位名动态枚举，不硬编码盘符 / 用户名）。 */
+function eduworkPnpmCandidates() {
+  const out = [];
+  const installDir = String(process.env.DSH_INSTALL_DIR || '').trim();
+  if (installDir) out.push(join(installDir, 'node_modules', 'pnpm', 'bin', 'pnpm.cjs'));
+  for (const root of eduworkInstallRoots()) {
+    out.push(join(root, 'resources', 'runtime', 'pnpm', 'bin', 'pnpm.cjs'));
+    const productRoot = join(root, 'resources', 'product');
+    if (!existsSync(productRoot)) continue;
+    try {
+      for (const entry of readdirSync(productRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        out.push(join(productRoot, entry.name, 'node_modules', 'pnpm', 'bin', 'pnpm.cjs'));
+        out.push(join(productRoot, entry.name, 'node_modules', 'pnpm', 'bin', 'pnpm.mjs'));
+      }
+    } catch {
+      /* ignore unreadable product dir */
+    }
+  }
+  return out;
 }
 
 /** 找到 DSH 自带的 pnpm（`resources/runtime/pnpm/bin/pnpm.cjs` 或 macOS EduWork `pnpm.mjs`）。 */
@@ -81,6 +109,9 @@ export function findPnpm() {
     for (const c of macCandidates) {
       if (existsSync(c)) return c;
     }
+  }
+  for (const c of eduworkPnpmCandidates()) {
+    if (existsSync(c)) return c;
   }
   const roots = [
     join(process.env.LOCALAPPDATA ?? '', 'Programs'),

@@ -742,6 +742,26 @@ api 的**发版版本源**（`release.versionFrom`）指向的是同一篇已消
 修法：`readJson()` 统一剥 BOM 再解析，并把「读不出 name」与「名字不符」拆成两条可诊断的报错。
 `scripts/update-e2e.mjs` 的假产物从此**故意带 BOM**，作为常驻回归（去掉修复即复现同一句报错）。
 
+收口批次（不改 schema，仍是 11 个工具、canonical schema **11988 / 12000**，余量 12）修三处旧账：
+
+1. **`PROJECTS.api` 的文档登记被一次重构退回了旧单文件名** —— `docs/服务端后端系统技术栈.md` /
+   `docs/Kirara Server API 完整文档.md` 两份都已在 2026-11 的分章重构里删除，0.4.1 上线的死链自检当场复现。
+   现改回 `docs/技术栈文档` 目录形态（与 desktop / media 同款，章节由文档层自动发现），
+   `kirara_profile` 的三端全量渲染回到 **1115** 字符、`docIssues` 为空；
+   `tests/platform-workspace.test.mjs` 同时钉住「登记值」与「空目录必须报出来」，避免再退回去。
+2. **`PROJECTS.api.release.versionFrom` 也指向同一篇已消失的文档** —— `kirara_release --project api`
+   取不到版本、只能以「无法确定发布版本号」阻断。版本真相落在 `docker-compose.yml` 的
+   `${KIRARA_API_IMAGE_TAG:-X.Y.Z}` 默认回退与 `.env.example` 的同名变量（两处同值才算通过；
+   `.env` 本身 gitignore，只能当部署期覆盖，不能当版本源）。
+3. **Windows 的 EduWork-ECNU 目录探测补齐** —— `resolveDshHome()` 原来只认 `%APPDATA%\eduwork-chatecnu-electron\dsh`
+   （桌面端实际把数据放在安装根的 `data\` 下），于是回落到 `~/.dsh`，doctor 的第 5 项永远指着一个空壳；
+   现在按 `<安装根>\data\eduwork-chatecnu-electron\dsh` 探测，安装根由 `os.homedir()\EduWork-ECNU` 与
+   `%LOCALAPPDATA%\Programs\EduWork-ECNU` 拼出（不写死用户名 / 盘符）。`resolveDshExecutable()` 同理补上
+   `<安装根>\resources\product\<槽位>\node_modules\.bin\dsh`（槽位名动态枚举，不写死 `d`），
+   并把 npm 的 `.cmd` 转发壳解成真实的 `lib/bin.js`，启动不再依赖 `cmd.exe` 与 PATH 上的 `node`。
+   `scripts/deploy.mjs` 的 pnpm 与 profile 目录随之命中：`DSH_PROFILE_DIR` 优先，
+   `DSH_PROFILE=desktop` 而目录实际叫 `desktop-017` 时不再错位。
+
 ## 兼容性
 
 `peerDependencies` 声明为 `@deepseek-ai/dsh-tools@^0.2.0-rc.2`，覆盖 DSH 0.2.x 全系列

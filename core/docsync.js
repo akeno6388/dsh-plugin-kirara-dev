@@ -24,8 +24,8 @@ export const DOC_RULES = [
   {
     id: 'api-surface',
     when: /接口|端点|api\b|controller|路由|请求|响应|鉴权|jwt|token|signalr|webhook|swagger/i,
-    docs: { api: ['docs/Kirara Server API 完整文档.md'] },
-    why: '接口/鉴权行为变化 ⇒ API 完整文档的对应章节 + 「更新记录」',
+    docs: { api: ['docs/技术栈文档'] },
+    why: '接口/鉴权行为变化 ⇒ 技术栈文档的接口章 + 「更新记录」',
   },
   {
     id: 'stack',

@@ -70,28 +70,42 @@ node scripts/deploy.mjs --check   # 只校验，不写入
 
 pnpm 会报 `Issues with peer dependencies found` —— 这是**预期**的，宿主包不该被装进 profile。
 
-可用环境变量覆盖：`DSH_HOME`（默认 `%USERPROFILE%\.dsh`）、`DSH_PROFILE`（默认 `desktop`）、
+可用环境变量覆盖：`DSH_HOME`（默认按 `resolveDshHome()` 探测：`EduWork-ECNU` 安装根下的
+`data\eduwork-chatecnu-electron\dsh` → `%APPDATA%\eduwork-chatecnu-electron\dsh` → `~/.dsh`）、
+`DSH_PROFILE_DIR`（profile 的绝对目录，DSH 会话里自动给出）、`DSH_PROFILE`（默认 `desktop`）、
 `DSH_PNPM`（pnpm.cjs 绝对路径）。
 
-#### ⚠️ `DSH_PROFILE` 的默认值会骗你
+#### `DSH_PROFILE` 与真实目录名不一致（已自动兜底）
 
 `DSH_PROFILE` 的默认值是 `desktop`，但**实际目录名不一定叫这个** —— 新版 DSH 的 profile 目录会带后缀，
-本机是 `desktop-017`。指错了目录，脚本不会报「目录不存在」，而是对着那个空目录跑完一整套校验，
-输出一堆「缺失 / 未登记 / package.json 缺失」—— 全是**假警报**，真正的问题只是看错了地方。
+本机是 `desktop-017`。以前指错目录时脚本不会报「目录不存在」，而是对着那个空目录跑完一整套校验，
+输出一堆「缺失 / 未登记 / package.json 缺失」—— 全是**假警报**。
+
+现在 `resolvePaths()` 按三步定目录，前一步不成立才看下一步：
+
+1. `DSH_PROFILE_DIR`（DSH 会话里由宿主给出，最准，桌面包就是靠它把 `desktop` 指到 `desktop-017`）；
+2. `DSH_PROFILE` 同名目录**真的存在**；
+3. 按 `desktop*` 前缀在 `profiles/` 下发现（`desktop` 不存在才不会命中空壳）。
+
+`--check` 与部署走同一套解析，输出里会回显最终使用的 `profileDir`，对不上就是解析没命中，不是 Profile 坏了。
 
 ```powershell
-Get-ChildItem "$env:DSH_HOME\profiles" -Directory | Select-Object -ExpandProperty Name
-$env:DSH_PROFILE = '<上一步查到的名字>'
+$env:DSH_HOME\profiles | Get-ChildItem -Directory | Select-Object -ExpandProperty Name   # 查真实 profile 名
 ```
 
-#### ⚠️ pnpm 不一定在 `resources\runtime\` 下
+#### pnpm 的查找顺序
 
-`findPnpm()` 只在 `%LOCALAPPDATA%`、`%LOCALAPPDATA%\Programs`、`C:\Program Files` 里
-搜名字匹配 `deepseek|dsh` 的目录，再拼 `resources\runtime\pnpm\bin\pnpm.cjs`。从源码目录跑的 DSH
-（例如本机的 `…\EduWork-ECNU\resources\product\d\`）**自动搜不到**，必须显式指定：
+`findPnpm()` 依次看：`DSH_PNPM` → macOS 的 `/Applications/EduWork-ECNU.app/...` →
+**`DSH_INSTALL_DIR`（运行中的 DSH 安装目录）** → `<安装根>\resources\runtime\pnpm\bin\pnpm.cjs` 与
+`<安装根>\resources\product\<槽位>\node_modules\pnpm\bin\pnpm.cjs`（安装根 = `~\EduWork-ECNU` 与
+`%LOCALAPPDATA%\Programs\EduWork-ECNU`，槽位名动态枚举）→ 最后才在 `%LOCALAPPDATA%`、`%LOCALAPPDATA%\Programs`、
+`C:\Program Files` 里按 `deepseek|dsh` 匹配目录再拼 `resources\runtime\pnpm\bin\pnpm.cjs`。
+
+从源码目录跑的 DSH（例如本机的 `…\EduWork-ECNU\resources\product\d\`）现在能自动命中；
+只有装在非常规位置时才需要显式指定：
 
 ```powershell
-$env:DSH_PNPM = 'C:\Users\<你>\EduWork-ECNU\resources\product\d\node_modules\pnpm\bin\pnpm.cjs'
+$env:DSH_PNPM = '<DSH 安装目录>\node_modules\pnpm\bin\pnpm.cjs'
 ```
 
 #### ⚠️ `#main` 会走 SSH，GitHub 443 还会抖

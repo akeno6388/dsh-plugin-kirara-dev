@@ -68,7 +68,7 @@ DSH 的请求按「最长相同前缀」复用 provider 缓存。插件能影响
 | `build` / `publish` / `run` | 命令与参数，`{ cmd, args }` |
 | `specs` | 解决方案文件 |
 | `docs` | 该端相关的技术文档路径（文件或**分章集目录**）。`kirara_start` 按这个列表推荐要读的文档，`kirara_docs` 从这个范围检索 —— 所以**只列真实存在**的路径 |
-| `techDocs` | 该端的「技术栈主文档」：分章集目录（如 `docs/技术栈文档`）或单篇（如 `docs/服务端后端系统技术栈.md`）。`kirara_docsync` 的 `@tech` 规则与兜底都落在它上面 |
+| `techDocs` | 该端的「技术栈主文档」：分章集目录（如 `docs/技术栈文档`）；单篇形态（历史上的 `docs/服务端后端系统技术栈.md`）仍被支持，但三端现均已分章，`kirara_docsync` 的 `@tech` 规则与兜底都落在它上面 |
 | `constraints` | 该端的硬约束，会随 `kirara_profile` 一起返回 |
 | `ios` | **仅 media 有**：双端里 iOS 那一半的事实（`targets` / `versionLock` / `klibTasks` / `linkTasks` / 自检脚本 / 模拟器与 bundleId / 截图落点 / `pitfalls` / `docs`）。详见[media 的 iOS 半边](#media-的-ios-半边跨两台机器的一条链) |
 | `apk` | 仅 media 有，构建产物路径，`kirara_build` 用它判断产物是否真的生成 |
@@ -242,7 +242,8 @@ docsOnly = A ∧ (B ∨ C) ∧ (¬D ∨ C)
 - `PROJECTS.docs` 里登记的目录也按同一规则展开。
 
 因此新增章节、拆分模块、换项目都不需要改插件；只要目录符合[写作规范](doc-conventions.md)。
-单篇文档（API 完整文档、media 旧技术栈文档）仍按文件级处理，两种形态可以共存。
+单篇文档仍按文件级处理（历史形态：api 的 `API 完整文档`、media 的旧技术栈文档），两种形态可以共存；
+三端现在都是分章集目录，登记新端时优先用目录形态。
 
 ### 索引与缓存
 
@@ -324,7 +325,7 @@ docsOnly = A ∧ (B ∨ C) ∧ (¬D ∨ C)
 
 | 规则 | 触发特征 | 目标文档 |
 | --- | --- | --- |
-| `api-surface` | 接口 / 端点 / api / controller / 鉴权 / jwt / signalr | api：`docs/Kirara Server API 完整文档.md` |
+| `api-surface` | 接口 / 端点 / api / controller / 鉴权 / jwt / signalr | api：`docs/技术栈文档`（接口章 + 99 变更记录） |
 | `stack` | 技术栈 / 依赖 / 框架 / 版本 / sdk / nuget / gradle / postgres / redis / minio，以及**约束 / 构建 / slnx / x64 / assemble / 权限 / 红线** | 各端 `@tech`（分章集则按本次改动选章） |
 | `ios-side` | `IOS_SIGNALS`：ios / iphone / ipad / xcode / swiftui / simctl / wkwebview / devicehub / 模拟器 / 双端 | media：`@tech` + `app/docs/Kirara Media iOS P0 Mac 执行清单.md`。**两者都不能省** —— 只改前者会让下一轮重新踩 Xcode/JAVA_HOME/DeviceHub 的坑 |
 | `requirement` | 需求 / 功能 / 交互 / 流程 / 界面 / 首页 / 评论 / 设置 / 登录 / 令牌 / 实例 / 账号 / 认证 / 加密 / 方案 / 消息 / 主题 / 远程 | 各端 `@tech` |

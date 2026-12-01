@@ -9,12 +9,13 @@ import {
   existsSync,
   openSync,
   readdirSync,
+  readFileSync,
   readSync,
   realpathSync,
   statSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, posix, win32 } from 'node:path';
+import { dirname, join, posix, win32 } from 'node:path';
 
 export const PLATFORM_MATRIX = {
   desktop: {
@@ -227,11 +228,32 @@ function fnmVersionDirs(fnmBase) {
 }
 
 /**
+ * Enumerate EduWork-ECNU install roots on Windows without hardcoding a user name:
+ *   1. portable layout  → `<homedir>\EduWork-ECNU`
+ *   2. installed layout → `%LOCALAPPDATA%\Programs\EduWork-ECNU`
+ * Both are derived from `os.homedir()` / `%LOCALAPPDATA%` only.
+ */
+export function eduworkInstallRoots(options = {}) {
+  const env = options.env || process.env;
+  const home = options.home || env.HOME || env.USERPROFILE || homedir();
+  const pathMod = (options.platform || process.platform) === 'win32' ? win32 : posix;
+  const roots = [];
+  const push = (p) => {
+    if (p && !roots.includes(p)) roots.push(p);
+  };
+  push(pathMod.join(home, 'EduWork-ECNU'));
+  const localAppData = String(env.LOCALAPPDATA || '').trim();
+  if (localAppData) push(pathMod.join(localAppData, 'Programs', 'EduWork-ECNU'));
+  return roots;
+}
+
+/**
  * Resolve the active DSH home directory across macOS / Windows:
  *   1. Explicit `options.dshHome` or `env.DSH_HOME`
  *   2. Existing EduWork Electron DSH dir (`~/Library/Application Support/eduwork-chatecnu-electron/dsh` on macOS,
  *      `%APPDATA%\eduwork-chatecnu-electron\dsh` on Windows)
- *   3. Fallback to `~/.dsh`
+ *   3. EduWork-ECNU bundles its own `<install root>\data\eduwork-chatecnu-electron\dsh` (Windows)
+ *   4. Fallback to `~/.dsh`
  */
 export function resolveDshHome(options = {}) {
   const env = options.env || process.env;
@@ -248,6 +270,10 @@ export function resolveDshHome(options = {}) {
   } else if (platform === 'win32') {
     const appData = String(env.APPDATA || '').trim() || pathMod.join(home, 'AppData', 'Roaming');
     candidates.push(pathMod.join(appData, 'eduwork-chatecnu-electron', 'dsh'));
+    // EduWork-ECNU 把 DSH 数据目录放在安装根下（桌面端实际在用这一个），而非 %APPDATA%。
+    for (const root of eduworkInstallRoots({ env, home, platform })) {
+      candidates.push(pathMod.join(root, 'data', 'eduwork-chatecnu-electron', 'dsh'));
+    }
   }
 
   for (const candidate of candidates) {
@@ -258,12 +284,52 @@ export function resolveDshHome(options = {}) {
 }
 
 /**
+ * npm 生成的 `dsh.cmd` 只是转发壳：`"%_prog%" "%dp0%\..\@deepseek-ai\dsh\lib\bin.js" %*`。
+ * 解出它真正执行的入口，启动时就不必依赖 cmd.exe 与 PATH 上的 node。
+ * 解析不出来（或被改造过）时返回 ''，调用方仍按原样启动这个 .cmd。
+ */
+export function resolveCmdShimTarget(cmdPath) {
+  if (!/\.(cmd|bat)$/i.test(cmdPath || '')) return '';
+  let text = '';
+  try {
+    text = readFileSync(cmdPath, 'utf8');
+  } catch {
+    return '';
+  }
+  const m = /"%dp0%\\?([^"\r\n]+?\.(?:js|mjs|cjs))"/i.exec(text);
+  if (!m) return '';
+  const target = join(dirname(cmdPath), m[1].replace(/^[\\/]+/, ''));
+  return isFile(target) ? target : '';
+}
+
+/** Well-known `dsh` bin dirs shipped inside an EduWork-ECNU install (product slots enumerated, not hardcoded). */
+function eduworkDshBinDirs(options = {}) {
+  const pathMod = (options.platform || process.platform) === 'win32' ? win32 : posix;
+  const dirs = [];
+  for (const root of eduworkInstallRoots(options)) {
+    dirs.push(pathMod.join(root, 'node_modules', '.bin'));
+    const productRoot = pathMod.join(root, 'resources', 'product');
+    if (!existsSync(productRoot)) continue;
+    try {
+      for (const entry of readdirSync(productRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        dirs.push(pathMod.join(productRoot, entry.name, 'node_modules', '.bin'));
+      }
+    } catch {
+      /* ignore unreadable product dir */
+    }
+  }
+  return dirs;
+}
+
+/**
  * Resolve the local `dsh` executable across Windows and macOS (including GUI processes with stripped PATH).
  */
 export function resolveDshExecutable(options = {}) {
   const env = options.env || process.env;
   const platform = options.platform || process.platform;
   const home = options.home || env.HOME || env.USERPROFILE || homedir();
+  const pathMod = platform === 'win32' ? win32 : posix;
 
   const override = String(options.dshBin || env.DSH_BIN || '').trim();
   if (override) {
@@ -301,14 +367,14 @@ export function resolveDshExecutable(options = {}) {
         /* fall through to PATH scan */
       }
     }
+    const names = ['dsh.exe', 'dsh.cmd', 'dsh.bat', 'dsh'];
     const pathDirs = String(env.PATH || env.Path || '')
       .split(';')
       .map((s) => s.trim())
       .filter(Boolean);
-    const names = ['dsh.exe', 'dsh.cmd', 'dsh.bat', 'dsh'];
     for (const dir of pathDirs) {
       for (const name of names) {
-        const candidate = join(dir, name);
+        const candidate = pathMod.join(dir, name);
         if (isFile(candidate)) {
           return {
             found: true,
@@ -317,6 +383,21 @@ export function resolveDshExecutable(options = {}) {
             isCmdShim: /\.(cmd|bat)$/i.test(candidate),
           };
         }
+      }
+    }
+    // PATH 上没有（EduWork 自带的 runtime 不会进系统 PATH）：再按安装根找 .bin 里的 dsh。
+    for (const dir of eduworkDshBinDirs({ env, home, platform })) {
+      if (!existsSync(dir)) continue;
+      for (const name of names) {
+        const candidate = pathMod.join(dir, name);
+        if (!isFile(candidate)) continue;
+        const shimTarget = resolveCmdShimTarget(candidate);
+        return {
+          found: true,
+          path: shimTarget || candidate,
+          source: 'eduwork',
+          isCmdShim: !shimTarget && /\.(cmd|bat)$/i.test(candidate),
+        };
       }
     }
     return { found: false, path: '', source: 'not_found', isCmdShim: false };

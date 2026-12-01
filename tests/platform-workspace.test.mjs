@@ -2,7 +2,7 @@ import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import {
   atomicWriteFile,
   atomicWriteJson,
@@ -11,9 +11,12 @@ import {
   toWorkspaceRelPath,
   writeUserWorkspaceConfig,
 } from '../core/workspace.js';
-import { availableBuildTargets, isTargetSupported, resolveDshHome, spawnSafe } from '../core/platform.js';
+import { availableBuildTargets, eduworkInstallRoots, isTargetSupported, resolveDshExecutable, resolveDshHome, spawnSafe } from '../core/platform.js';
 import { executeBuild } from '../core/build.js';
 import { executeProfile } from '../core/profile.js';
+import { PROJECTS } from '../core/projects.js';
+
+const WIN_ONLY = process.platform !== 'win32' ? '需要 Windows 真实路径语义（win32.join 无法在 POSIX 上落盘）' : false;
 
 const temps = [];
 function makeTemp(prefix) {
@@ -76,16 +79,21 @@ describe('core/workspace', () => {
   });
 
   it('resolves EduWork Electron DSH_HOME before ~/.dsh fallback on macOS and Windows', () => {
+    // darwin 分支内部固定用 posix 组装路径，所以期望值也必须用 posix.join
+    // （用平台原生 join 在 Windows 上会得到反斜杠，测试在 Windows 上会假红）。
     const macHome = makeTemp('kirara-mac-home-');
     const macEduworkDsh = join(macHome, 'Library', 'Application Support', 'eduwork-chatecnu-electron', 'dsh');
     mkdirSync(macEduworkDsh, { recursive: true });
-    assert.equal(resolveDshHome({ platform: 'darwin', home: macHome, env: {} }), macEduworkDsh);
+    assert.equal(
+      resolveDshHome({ platform: 'darwin', home: macHome, env: {} }),
+      posix.join(macHome, 'Library', 'Application Support', 'eduwork-chatecnu-electron', 'dsh'),
+    );
     assert.equal(
       resolveDshHome({ platform: 'darwin', home: macHome, env: { DSH_HOME: '/tmp/custom-dsh' } }),
       '/tmp/custom-dsh',
     );
     const macPlainHome = makeTemp('kirara-mac-plain-');
-    assert.equal(resolveDshHome({ platform: 'darwin', home: macPlainHome, env: {} }), join(macPlainHome, '.dsh'));
+    assert.equal(resolveDshHome({ platform: 'darwin', home: macPlainHome, env: {} }), posix.join(macPlainHome, '.dsh'));
 
     const winHome = makeTemp('kirara-win-home-');
     const winAppData = join(winHome, 'AppData', 'Roaming');
@@ -102,6 +110,73 @@ describe('core/workspace', () => {
     );
   });
 
+  it('resolves the EduWork-ECNU bundled DSH home on Windows (no hardcoded user or drive)', { skip: WIN_ONLY }, () => {
+    // 便携版：<home>\EduWork-ECNU\data\eduwork-chatecnu-electron\dsh（桌面包实际在用的那一个）
+    const home = makeTemp('kirara-win-ecnu-');
+    const ecnuDsh = join(home, 'EduWork-ECNU', 'data', 'eduwork-chatecnu-electron', 'dsh');
+    mkdirSync(ecnuDsh, { recursive: true });
+    assert.equal(resolveDshHome({ platform: 'win32', home, env: {} }), ecnuDsh);
+    // 显式 DSH_HOME 仍然最高优先
+    assert.equal(resolveDshHome({ platform: 'win32', home, env: { DSH_HOME: join(home, 'x') } }), join(home, 'x'));
+
+    // 安装版：%LOCALAPPDATA%\Programs\EduWork-ECNU\data\...
+    const plainHome = makeTemp('kirara-win-ecnu-plain-');
+    const localAppData = makeTemp('kirara-win-localappdata-');
+    const installedDsh = join(localAppData, 'Programs', 'EduWork-ECNU', 'data', 'eduwork-chatecnu-electron', 'dsh');
+    mkdirSync(installedDsh, { recursive: true });
+    assert.equal(resolveDshHome({ platform: 'win32', home: plainHome, env: { LOCALAPPDATA: localAppData } }), installedDsh);
+    const roots = eduworkInstallRoots({ platform: 'win32', home: plainHome, env: { LOCALAPPDATA: localAppData } });
+    assert.deepEqual(roots, [join(plainHome, 'EduWork-ECNU'), join(localAppData, 'Programs', 'EduWork-ECNU')]);
+
+    // %APPDATA% 上的 EduWork DSH 目录优先于安装根内的那份（保持原有探测顺序）
+    const appData = makeTemp('kirara-win-appdata-');
+    const appDataDsh = join(appData, 'eduwork-chatecnu-electron', 'dsh');
+    mkdirSync(appDataDsh, { recursive: true });
+    assert.equal(resolveDshHome({ platform: 'win32', home, env: { APPDATA: appData } }), appDataDsh);
+
+    // 两者都不存在时仍回退 ~/.dsh
+    const bare = makeTemp('kirara-win-bare-');
+    assert.equal(resolveDshHome({ platform: 'win32', home: bare, env: {} }), join(bare, '.dsh'));
+  });
+
+  it('finds dsh inside the EduWork-ECNU product slots and resolves the .cmd shim to its JS entry', { skip: WIN_ONLY }, () => {
+    const home = makeTemp('kirara-win-dsh-bin-');
+    const binDir = join(home, 'EduWork-ECNU', 'resources', 'product', 'd', 'node_modules', '.bin');
+    const realEntry = join(home, 'EduWork-ECNU', 'resources', 'product', 'd', 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(join(realEntry, '..'), { recursive: true });
+    writeFileSync(realEntry, '#!/usr/bin/env node\n', 'utf8');
+    // 与 npm 生成的 shim 同形：dp0 以反斜杠结尾，真正的入口在 "..\@deepseek-ai\dsh\lib\bin.js"
+    writeFileSync(
+      join(binDir, 'dsh.cmd'),
+      '@ECHO off\r\nSET dp0=%~dp0\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "node"  "%dp0%\\..\\@deepseek-ai\\dsh\\lib\\bin.js" %*\r\n',
+      'utf8',
+    );
+
+    const env = { PATH: '', Path: '' };
+    const found = resolveDshExecutable({ platform: 'win32', home, env, skipWhere: true });
+    assert.equal(found.found, true);
+    assert.equal(found.path, realEntry);
+    assert.equal(found.source, 'eduwork');
+    assert.equal(found.isCmdShim, false);
+
+    // 槽位名不写死：换个 product 槽（例如升级后的 r）同样能被枚举到
+    const altHome = makeTemp('kirara-win-dsh-alt-');
+    const altBin = join(altHome, 'EduWork-ECNU', 'resources', 'product', 'r2', 'node_modules', '.bin');
+    mkdirSync(altBin, { recursive: true });
+    writeFileSync(join(altBin, 'dsh.exe'), 'stub', 'utf8');
+    const alt = resolveDshExecutable({ platform: 'win32', home: altHome, env, skipWhere: true });
+    assert.equal(alt.found, true);
+    assert.equal(alt.path, join(altBin, 'dsh.exe'));
+    assert.equal(alt.source, 'eduwork');
+
+    // 安装根里没有 dsh 时照旧回落 not_found（不抛异常）
+    const emptyHome = makeTemp('kirara-win-dsh-empty-');
+    const missing = resolveDshExecutable({ platform: 'win32', home: emptyHome, env, skipWhere: true });
+    assert.equal(missing.found, false);
+    assert.equal(missing.source, 'not_found');
+  });
+
   it('marks uncloned repos in executeProfile without throwing', () => {
     const singleParent = makeTemp('kirara-single-prof-');
     mkdirSync(join(singleParent, 'Kirara_Media'));
@@ -115,15 +190,28 @@ describe('core/workspace', () => {
   });
 
   it('validates chapter doc dirs without false alarms and attributes real docIssues by project', () => {
+    // 回归：api 的技术栈文档自 2026-11 分章重构后只剩 docs/技术栈文档 目录形态，
+    // 旧的单文件（服务端后端系统技术栈.md / Kirara Server API 完整文档.md）已删。
+    // 登记若退回单文件，kirara_profile 会立刻报死链 —— 这里同时钉住数据与行为。
+    const apiProject = PROJECTS.find((p) => p.key === 'api');
+    assert.deepEqual(apiProject.docs, ['docs/技术栈文档']);
+    assert.equal(apiProject.techDocs, 'docs/技术栈文档');
+    for (const stale of [apiProject.docs, [apiProject.techDocs], apiProject.release.versionFrom.map((v) => v.file)]) {
+      assert.ok(
+        stale.every((rel) => !/服务端后端系统技术栈|Kirara Server API 完整文档/.test(rel)),
+        `PROJECTS.api 仍引用已删除的单文件文档：${JSON.stringify(stale)}`,
+      );
+    }
+
     const ws = makeTemp('kirara-prof-docs-');
     // Healthy desktop chapter dir
     mkdirSync(join(ws, 'Kirara_Server_Studio', 'docs', '技术栈文档'), { recursive: true });
     writeFileSync(join(ws, 'Kirara_Server_Studio', 'docs', '技术栈文档', '01-总览.md'), '# 01 总览\n', 'utf8');
     writeFileSync(join(ws, 'Kirara_Server_Studio', 'docs', '技术栈文档', '02-架构.md'), '# 02 架构\n', 'utf8');
-    // Healthy api markdown files
-    mkdirSync(join(ws, 'Kirara_Server-API', 'docs'), { recursive: true });
-    writeFileSync(join(ws, 'Kirara_Server-API', 'docs', '服务端后端系统技术栈.md'), '# API\n', 'utf8');
-    writeFileSync(join(ws, 'Kirara_Server-API', 'docs', 'Kirara Server API 完整文档.md'), '# API Full\n', 'utf8');
+    // Healthy api chapter dir (分章集，与 desktop / media 同款)
+    mkdirSync(join(ws, 'Kirara_Server-API', 'docs', '技术栈文档'), { recursive: true });
+    writeFileSync(join(ws, 'Kirara_Server-API', 'docs', '技术栈文档', '01-总览与技术栈.md'), '# 01 总览与技术栈\n', 'utf8');
+    writeFileSync(join(ws, 'Kirara_Server-API', 'docs', '技术栈文档', '05-接口通用规范.md'), '# 05 接口通用规范\n', 'utf8');
     // Healthy media chapter dir + READMEs
     mkdirSync(join(ws, 'Kirara_Media', 'app', 'docs', '技术栈文档'), { recursive: true });
     writeFileSync(join(ws, 'Kirara_Media', 'app', 'docs', '技术栈文档', '01-总览.md'), '# 01 总览\n', 'utf8');
@@ -133,6 +221,14 @@ describe('core/workspace', () => {
 
     const healthy = executeProfile({}, { workspaceRoot: ws });
     assert.equal(healthy.docIssues, undefined);
+
+    // api 分章目录被清空时必须真的报出来（不是永远静默）
+    for (const f of ['01-总览与技术栈.md', '05-接口通用规范.md']) {
+      rmSync(join(ws, 'Kirara_Server-API', 'docs', '技术栈文档', f));
+    }
+    const apiEmpty = executeProfile({ project: 'api' }, { workspaceRoot: ws });
+    assert.ok(apiEmpty.docIssues?.includes('api: docs/技术栈文档（空目录或无有效章节）'), JSON.stringify(apiEmpty.docIssues));
+    writeFileSync(join(ws, 'Kirara_Server-API', 'docs', '技术栈文档', '01-总览与技术栈.md'), '# 01\n', 'utf8');
 
     // Missing file in media + empty chapter directory in desktop
     rmSync(join(ws, 'Kirara_Media', 'iosApp', 'README.md'));

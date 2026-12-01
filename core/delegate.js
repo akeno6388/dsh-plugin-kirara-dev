@@ -75,6 +75,9 @@ export async function executeDelegateDsh(args = {}, opts = {}) {
   const timeoutMs = Math.max(10000, Math.min(Number(args.timeoutMs) || 300000, 900000));
   const budgetChars = opts.delegateBudgetChars ?? 6000;
   const launch = resolveNodeScriptLaunch(dshInfo.path, dshArgs);
+  // DSH_HOME 的优先级统一交给 resolveDshHome()：显式 opts.dshHome > opts.env.DSH_HOME >
+  // process.env.DSH_HOME > 探测（EduWork-ECNU 数据目录 / %APPDATA% / ~/.dsh）。
+  // 这里不再单独读 process.env.DSH_HOME —— 那会让宿主会话里的环境变量盖掉调用方显式指定的 dshHome。
   const dshHome = resolveDshHome(opts);
 
   const r = await spawnSafe(launch.cmd, launch.args, {
@@ -83,7 +86,7 @@ export async function executeDelegateDsh(args = {}, opts = {}) {
     stdinText: task,
     env: {
       ...(opts.env || {}),
-      DSH_HOME: opts.env?.DSH_HOME || process.env.DSH_HOME || dshHome,
+      DSH_HOME: opts.env?.DSH_HOME || dshHome,
       KIRARA_CALLER: 'antigravity',
       DSH_WORKSPACE: base,
     },

@@ -66,20 +66,26 @@ export const PROJECTS = [
     },
     run: { cmd: 'dotnet', args: ['run', '--project', 'Kirara_Server-API.AppHost'] },
     specs: 'Kirara_Server-API.slnx',
-    docs: ['docs/服务端后端系统技术栈.md', 'docs/Kirara Server API 完整文档.md'],
-    techDocs: 'docs/服务端后端系统技术栈.md',
+    docs: ['docs/技术栈文档'],
+    techDocs: 'docs/技术栈文档',
     constraints: [
       '统一响应格式 ApiResponse<T>：{ success, data, timestamp } / { success, error, timestamp }',
       '客户端接入遵循「新建 Remote*Service 实现 I*Service + DI 替换注册」，无需改 ViewModel/UI',
       '数据库初始化走手动 SQL：psql -h localhost -p 5888 -U kirara -d kirara -f docs/sql/init.sql',
     ],
     release: {
+      // 分章重构后技术栈文档里不再有 `kirara-api:X.Y.Z` 字面量，版本真相落在 compose 与 .env 模板
+      // （`.env` 本身 gitignore、不在仓库里，只能当部署期覆盖，不能当版本源）。
       versionFrom: [
         {
-          label: 'docs/服务端后端系统技术栈.md（§13.0 docker tag）',
-          file: 'docs/服务端后端系统技术栈.md',
-          re: /kirara-api:(\d+\.\d+\.\d+)/,
-          pick: 'max',
+          label: 'docker-compose.yml（KIRARA_API_IMAGE_TAG 默认回退）',
+          file: 'docker-compose.yml',
+          re: /KIRARA_API_IMAGE_TAG:-(\d+\.\d+\.\d+)/,
+        },
+        {
+          label: '.env.example（KIRARA_API_IMAGE_TAG）',
+          file: '.env.example',
+          re: /^\s*KIRARA_API_IMAGE_TAG=(\d+\.\d+\.\d+)\s*$/m,
         },
       ],
       bump: 'patch',

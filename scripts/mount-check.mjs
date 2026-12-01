@@ -20,16 +20,16 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolvePaths } from './deploy.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pluginDir = dirname(here);
-const dshHome = process.env.DSH_HOME || join(homedir(), '.dsh');
-// ⚠️ profile 目录名不一定等于 `desktop`（本机是 desktop-017）：优先用宿主导出的
-// DSH_PROFILE_DIR，与 deploy.mjs / host-dispatch.mjs 保持同一套解析。
-const profileDir = process.env.DSH_PROFILE_DIR || join(dshHome, 'profiles', process.env.DSH_PROFILE || 'desktop');
+// profile 目录名不一定等于 `desktop`（本机是 desktop-017），DSH_HOME 也未必是 `~/.dsh`：
+// 直接复用 deploy.mjs 的解析（DSH_PROFILE_DIR → 同名目录 → desktop* 前缀 → resolveDshHome() 探测），
+// 保证「校验」和「部署」永远看同一个目录。
+const { dshHome, profileDir } = resolvePaths();
 const profileNodeModules = join(profileDir, 'node_modules');
 const deployedDir = join(profileNodeModules, '@kirara', 'dsh-plugin-kirara-dev');
 
