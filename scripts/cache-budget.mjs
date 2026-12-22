@@ -52,13 +52,18 @@ const WORKSPACE_ROOT = fileURLToPath(new URL('../..', import.meta.url)).replace(
  *     的描述。为什么值：原来 UI 改动的反馈周期是「改代码 → 全量自检脚本(约 4 分钟) → 4 张固定
  *     截图 → 返工」，一次样式返工就是十几分钟；现在内环是「截一张图 → 看图 → 改」，秒级。
  *     卡在 12000：这一轮把「反馈周期」而不是「更多文档」换成了前缀成本，增量是可控的一次性投入。
- *   2026-11 第六轮（外部强模型交接 kirara_handoff，删除 kirara_route）：11 个工具 **11955 字节**。
+ *   2026-11 第六轮（外部强模型交接 kirara_handoff，删除 kirara_route）：11 个工具 **11955 字节**
+ *     （当时记的数；0.5.0 收口时在 a09bfeb 上实测是 11988，只剩 12 字节余量）。
  *     账目：−620（kirara_route 整个工具）+133（kirara_start 的 detail 参数与其分支）
  *     +889（kirara_handoff），合计 +402。也就是说这一轮**几乎吃满了**第五轮留下的余量：
  *     让出的 620 字节远小于「交接包」这个新能力需要的 889 字节，差额由 start 上合并掉的
  *     路由入口（detail=route）与更短的描述补上。为什么仍值：交接包换掉的是「DSH 自己把
  *     改代码 / 跑构建 / 视觉迭代全做完」这条长链，代价是每次请求多带一份 889 字节的描述。
- *     ⚠️ 现在只剩 45 字节余量：再往工具目录里加东西，必须先在同一轮里**删掉**别的字数
+ *   2026-12-22 第七轮（0.5.0 收口）：11 个工具 **11785 字节**，余量 215。
+ *     账目：先裁后加 —— 压缩 kirara_handoff / kirara_release / kirara_docs 的 description 与
+ *     参数描述 −308，再加 kirara_summary 的 openIssues 参数 +105。裁出来的余量是为了让
+ *     「close 的未决问题能进总结」不必抬基线；toolSchemaBytes 仍是 12000，不放宽。
+ *     ⚠️ 再往工具目录里加东西，仍然必须先在同一轮里**删掉**别的字数
  *     （而不是把 toolSchemaBytes 基线往上抬 —— 那等于用常驻前缀换临时方便）。
  */
 const BUDGET = {
@@ -520,6 +525,9 @@ console.log('\n=== 8. kirara_handoff 的返回值预算（临时工作区，不�
   // 在真实工作区跑会在三端仓库旁边留下 .kirara-dev/handoff。
   const tmp = await mkdtemp(join(tmpdir(), 'kirara-handoff-budget-'));
   try {
+    // 临时根必须自带工作区标记：显式 workspaceRoot 下没有 .kirara-workspace.json / 已知子仓库时
+    // 会被解析器判为「指错地方」而跳过（0.5.0 起），open 也会拒绝悄悄换个根写交接单。
+    await writeFile(join(tmp, '.kirara-workspace.json'), JSON.stringify({ schemaVersion: 1 }));
     const run = await register(tmp, { handoffDir: join(tmp, 'handoff') });
     const open = await exec(run.live, 'kirara_handoff', { action: 'open', request: '给安卓端设置页加一个暗色模式开关' });
     if (open.text.length > BUDGET.handoffRenderChars) {

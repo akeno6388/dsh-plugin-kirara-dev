@@ -8,29 +8,47 @@
 dsh-plugin-kirara-dev/
 ├── package.json               # bundle 声明（dsh.bundle.patch）+ peerDependencies 契约
 ├── cordis.patch.yml           # insert 层，刻意不写任何与作者机器相关的字段
-├── lib/                       # 宿主半边，四层（自更新见 docs/self-update.md）
+├── lib/                       # 宿主半边（DSH），自更新见 docs/self-update.md
 │   ├── index.js               #   引导层：挂实现 + 自更新路由 + 热重载（很薄）
-│   ├── impl.js                #   实现层：全部插件逻辑（11 个 kirara_* 工具 + PROJECTS/路由/构建）
-│   ├── prompts.js             #   交接包的文字层：brief 九节 / prompt.md / 回执契约（纯函数，无 IO）
+│   ├── impl.js                #   DSH 适配层：11 个 kirara_* 工具的 schema / render / execute，全部委托给 core/
+│   ├── prompts.js             #   兼容垫片：只 re-export core/prompts.js
+│   ├── manifest.js            #   自更新的清单比对（远端 package.json 变了就提示重装）
 │   ├── update.js              #   自更新内核：查远端 / 下产物 / 解 tar.gz / 状态机 / 回滚
 │   ├── client.js              #   浏览器半边：插件详情页里的徽标 / 按钮 / 更新区段
 │   └── build-info.js          #   发版印章（随包这一份对应哪个提交，scripts/stamp.mjs 写）
+├── core/                      # 业务核心（19 个模块，零 DSH 依赖，DSH / MCP / CLI 三端共用）
+│   ├── projects.js            #   PROJECTS：项目事实的唯一来源 + 平台感知的构建命令行
+│   ├── workspace.js           #   工作区根解析（5 级）/ 原子写 / 路径安全
+│   ├── route.js               #   路由判定（resolveRoute / executeStart）
+│   ├── docs.js / docsync.js   #   分章文档层 / 文档同步
+│   ├── build.js / platform.js #   构建派发 / 平台矩阵
+│   ├── verify.js / ui.js      #   实机验证清单 / 实时视觉环
+│   ├── release.js             #   发布链路
+│   ├── summary.js / profile.js / budget.js / logger.js
+│   ├── handoff.js             #   方案 A：交接包状态机（open / pickup / submit / close）
+│   ├── handoff-window.js      #   交接窗口账本（落盘 window.json），open 的硬门禁
+│   ├── prompts.js             #   交接包的文字层：brief 九节 / prompt.md / 回执契约（纯函数，无 IO）
+│   ├── delegate.js            #   方案 C2：把只读审查 / 文档同步委派给无头 DSH
+│   └── headless-config.js     #   无头 profile 的模型 / 凭据检查与 patch 渲染
+├── mcp/                       # 方案 C1：零依赖 stdio MCP server（10 个工具，给 Antigravity / Claude Code）
+│   ├── server.js
+│   └── protocol.js
+├── bin/kirara-setup.js        # 安装 / 体检 CLI（--dry-run / --doctor / --write-workspace-config）
+├── skills/                    # kirara-pickup（接单 + 回执）/ kirara-dsh（无头委派）
+├── profiles/                  # 无头 DSH 的两个 profile patch（headless-ro / headless-docs）
+├── tests/                     # node:test 单测（npm test）
 ├── locale/{zh,en}.json        # 插件在插件列表里显示的名称与描述
 │                              #   （deploy.mjs 会逐字节比对这两个文件，漂移=列表显示旧文案）
 ├── scripts/                   # 开发期自检夹具，不进 profile
-│   ├── selftest.mjs
-│   ├── deploy.mjs
-│   ├── mount-check.mjs
-│   ├── contract-test.mjs
-│   ├── handoff-test.mjs       # 外部交接：九节齐全 / 预算 / 回执校验 / 路径穿越 / runId 不覆盖
+│   ├── deploy.mjs / stamp.mjs / check-kernel-parity.mjs
+│   ├── handoff-test.mjs       # 外部交接：九节齐全 / 预算 / 回执校验 / 路径穿越 / 0.5.0 的三道门禁
 │   ├── doc-layer-test.mjs     # 分章文档层：发现 / map / search / section / 选章 / 插入计划 / 审计
 │   ├── cache-budget.mjs       # 前缀缓存回归：工具目录逐字节稳定 + 返回值预算
+│   ├── selftest.mjs / mount-check.mjs / host-dispatch.mjs / host-interception.mjs
+│   ├── contract-test.mjs      # 已知红：依赖宿主已移除的 TOOL_RUNTIME_SCHEDULER
 │   ├── update-e2e.mjs         # 自更新端到端（离线假 GitHub + 真 cordis + 真引导层）
 │   ├── update-live-check.mjs  # 自更新真实链路（联网打真 GitHub）
-│   ├── client-panel-test.mjs  # 浏览器半边（详情页控件）无浏览器回归
-│   ├── check-kernel-parity.mjs# lib/update.js 与另一个插件仓库是否逐字节一致
-│   ├── stamp.mjs              # 发版前写 BUNDLED_SHA
-│   └── host-interception.mjs
+│   └── client-panel-test.mjs  # 浏览器半边（详情页控件）无浏览器回归
 └── docs/
 ```
 
@@ -50,13 +68,33 @@ DSH 的请求按「最长相同前缀」复用 provider 缓存。插件能影响
 
 `scripts/cache-budget.mjs` 是这两条的机器化守卫，改 `description` 或任何输出预算后必跑。
 
-进 profile 的是 `package.json`、整个 `lib/`、`cordis.patch.yml`，外加 npm 强制包含的 `README.md`
-（见 `package.json` 的 `files` 数组）。`scripts/`、`docs/` 和 `node_modules/` 都不进 profile。
+进 profile 的是 `package.json` 的 `files` 数组：整个 `lib/`、`core/`、`mcp/`、`bin/`、`profiles/`、
+`skills/`、`cordis.patch.yml`、`locale/*.json`，外加 npm 强制包含的 `README.md`。
+`scripts/`、`docs/`、`tests/` 和 `node_modules/` 都不进 profile。
+注意**自更新只覆盖 `lib/` / `core/` / `locale/`**（`lib/update.js` 的 `SYNCED_DIRS`）：
+`mcp/`、`bin/`、`skills/`、`profiles/` 变了要走 `node scripts/deploy.mjs` 重新部署。
 
 ## `PROJECTS`：项目事实的唯一来源
 
-`lib/impl.js` 顶部的 `PROJECTS` 数组是三端项目事实的唯一来源。各端构建方式、TFM、硬约束变化时
+`core/projects.js` 的 `PROJECTS` 数组是三端项目事实的唯一来源。各端构建方式、TFM、硬约束变化时
 只改这里，不需要碰工具逻辑。
+
+## 工作区根解析（`core/workspace.js`）
+
+三端（DSH / MCP / CLI）共用同一个解析器，5 级：
+
+1. 显式 `workspaceRoot` 选项或 `KIRARA_WORKSPACE_ROOT` —— **必须自带标记**：目录下有
+   `.kirara-workspace.json`，或至少一个已知子仓库（`Kirara_Server_Studio` / `Kirara_Server-API` /
+   `Kirara_Media`，大小写不敏感），或自己就是某个仓库。没有标记就跳过它继续往下找，并把被跳过的根
+   记进 `resolveWorkspaceRootDetailed()` 的 `warnings` / `rejected` —— 写操作（`kirara_handoff(open)`）
+   遇到 `rejected` 会拒绝，避免把交接单写进「不是配置的那个根」。
+2. `DSH_WORKSPACE` 或 MCP client roots（向上探测到标记为止）。
+3. 从 `cwd` 向上走（≤ 24 层）。
+4. `~/.kirara-dev/config.json` 的 `workspaceRoot`（同样要求标记）。
+5. 兜底 `cwd`。
+
+起因是 4 次真实外协的 brief：open 时解析到 `/Users/cyberneko/works`（下面没有任何仓库），
+close 时的磁盘核验却在真正的根下做 —— 同一张单子两套根，而此前没有任何一层会说不。
 
 每一端的字段：
 
@@ -228,7 +266,7 @@ docsOnly = A ∧ (B ∨ C) ∧ (¬D ∨ C)
 2. 本次改动的源文件对应哪一章（而不是靠关键词猜）？
 3. 新内容应该插到哪一章、哪一节、第几行？
 
-`lib/impl.js` 里的「分章文档层」就是这三个问题的实现。它不新增工具（工具目录是前缀缓存的一部分，
+`core/docs.js` 里的「分章文档层」就是这三个问题的实现。它不新增工具（工具目录是前缀缓存的一部分，
 加一个工具要付一次整段前缀作废的代价），而是给 `kirara_docs` 加 `mode`，给 `kirara_docsync` 加章节计划。
 
 ### 发现规则（不写死路径）
@@ -573,6 +611,25 @@ kirara_summary / kirara_release_notes / kirara_release
 失败处理（外部模型只回了一半、声称 done 但没截图、越界改了 docs/ 等）见
 [外部强模型交接](handoff.md)。
 
+### 0.5.0 收口：open 的三道门禁与收尾的未决问题
+
+2026-12-01 的重构把 `lib/impl.js` 拆进 `core/` 时，交接窗口的硬门禁变成了死代码（`onArmWindow`
+传下去却没人读），此后 4 次真实外协的 brief / 回执暴露出一批可复现的缺陷。0.5.0 把它们逐条接回：
+
+- **交接窗口硬门禁**（`core/handoff-window.js`）：`kirara_start(handoff)` 布窗，之后每次工具结果
+  都经 `ctx.on('tools/result')` 记账；`open` 时账本里有越界工具（读源码 / shell / 构建 / 设备取证 /
+  委派）就拒绝，`force:true` 才放行且越界事实写进 brief 第 1 节。账本落盘在 `<handoffRoot>/window.json`
+  （按 agent id 分桶，6 小时 TTL），热更新或重启后门禁不会静默 fail-open；删掉该文件即恢复旧行为。
+- **需求原文冲突门禁**：原文写了「不要截图 / 不做视觉 / 不用构建」而本轮 brief 第 3、7 节要求真跑
+  构建与视觉环时，`open` 直接拒绝（`force:true` 放行，并把冲突写进 brief 第 1 节与 `openIssues`）。
+- **单一 base 真值**：`open` 把解析到的 `workspaceRoot` 写进 `meta.json`；pickup / submit / close 在
+  另一个根下会被拒绝（`force:true` 时按 open 记下的根做磁盘核验，并把不一致记成 openIssue）。
+- **回执核验的未决问题**（都进 `openIssues` 与 `nextStep`，不阻塞 close）：截图逐字节重复（sha256
+  比对，并点名证据指向重复截图的 `pass` 项）；回执写 `build: "skipped"` 而 DSH 复跑通过；
+  `status: "blocked"` 却没写 `blockedBy`。
+- **`latest.json` 只增字段**：`mode` / `projects` / `openedAt` / `closedAt` / `receiptStatus`
+  （`schemaVersion` 仍是 1），看得出回执是 partial 还是 blocked。
+
 ## 返回值约束
 
 所有工具的返回值必须是 **lossless JSON**：可选键在条件不成立时要**整键省略**，不能赋 `undefined`。
@@ -596,17 +653,18 @@ kirara_summary / kirara_release_notes / kirara_release
 
 | 变化 | 要改哪里 |
 | --- | --- |
-| 某端构建方式 / TFM / 硬约束变了 | `lib/impl.js` 的 `PROJECTS` |
+| 某端构建方式 / TFM / 硬约束变了 | `core/projects.js` 的 `PROJECTS` |
 | 新增或调整关键词路由 | `ROUTE_SIGNALS` / `UI_HINTS` / `INTERACTION_SIGNALS` / `DESTRUCTIVE_SIGNALS` |
 | 新增或调整「纯文档变更」判定 | `DOC_TARGET` / `DOC_ACTION` / `DOC_STRUCTURE` / `DOC_CODE_OBJECT` |
 | 新增或调整「该同步哪几篇文档」 | `DOC_RULES`（规则表）与 `CHORE_SIGNALS` / `FIX_SIGNALS` / `FEATURE_SIGNALS`（定性） |
 | 新增/调整分章文档的发现、编号、锚点、审计规则 | `findChapterDirs` / `parseDocFile` / `auditChapterSet`，并同步 `docs/doc-conventions.md` 与 `scripts/doc-layer-test.mjs` |
 | 换了视觉复核模型 | `VISION_PROVIDER` / `VISION_MODEL` |
-| 改了交接包的九节文案 / prompt / 回执契约 | `lib/prompts.js`（纯函数，`scripts/handoff-test.mjs` 覆盖），并同步 `docs/handoff.md` |
+| 改了交接包的九节文案 / prompt / 回执契约 | `core/prompts.js`（纯函数，`scripts/handoff-test.mjs` 覆盖），并同步 `docs/handoff.md` |
+| 改了交接窗口的禁用工具表 / 账本 | `core/handoff-window.js` 的 `HANDOFF_BLOCKED`（`tests/handoff-window.test.mjs` 覆盖） |
 | 改了交接目录的结构 / 回执校验规则 | `handoffRoot` / `handoffRunDir` / `handoffNewRunId` / `handoffCheckReport` |
 | 改了任何工具的 description / 参数 / 输出预算 | `node scripts/cache-budget.mjs`，并把 `BUDGET` 基线一起改 |
 
-改完 `lib/impl.js`（实现层：工具、流程、`PROJECTS`）后需要同步一次才生效：插件详情页点「同步更新」
+改完 `lib/` 或 `core/`（适配层 + 业务核心）后需要同步一次才生效：插件详情页点「同步更新」
 （引导层热重载，不用重启），或 `node scripts/deploy.mjs` 重新部署 —— `file:` 安装是拷贝，不是软链。
 改 `lib/index.js`（引导层）/ `lib/update.js`（内核）/ `cordis.patch.yml` / `package.json`，
-则要重新部署并**完全重启 DSH**（这几个只在启动时读一次）。
+以及自更新覆盖不到的 `mcp/` / `bin/` / `skills/` / `profiles/`，则要重新部署并**完全重启 DSH**。

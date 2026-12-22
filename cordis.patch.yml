@@ -19,7 +19,7 @@
         # 因此这里**一个字段都不写** —— 全部走插件内置默认值：
         #   workspaceRoot      默认 ''  →  依次尝试 DSH_WORKSPACE、process.cwd()
         #   buildTimeoutMs     默认 1200000（20 分钟，Gradle 冷启动够用）
-        #   buildLogTailLines  默认 60（构建日志回传行数上限）
+        #   buildLogTailLines  默认 25（构建日志回传行数上限）
         #
         # 需要覆盖其中任何一项的人，在自己 profile 的 cordis.patch.yml 里按 id 覆盖：
         #

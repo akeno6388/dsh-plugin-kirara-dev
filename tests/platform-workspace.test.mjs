@@ -8,6 +8,7 @@ import {
   atomicWriteJson,
   fromWorkspaceRelPath,
   resolveWorkspaceRoot,
+  resolveWorkspaceRootDetailed,
   toWorkspaceRelPath,
   writeUserWorkspaceConfig,
 } from '../core/workspace.js';
@@ -36,11 +37,20 @@ describe('core/workspace', () => {
     mkdirSync(join(ws, 'Kirara_Server-API'));
     const explicit = makeTemp('kirara-explicit-');
 
-    // 1. Explicit workspaceRoot wins over everything
+    // 1. Explicit workspaceRoot wins over everything —— 但必须自带标记（2026-12-22 起）
+    mkdirSync(join(explicit, 'Kirara_Media'));
     assert.equal(
-      resolveWorkspaceRoot({ workspaceRoot: explicit, cwd: ws, mcpRoots: [`file://${ws}`] }),
+      resolveWorkspaceRoot({ workspaceRoot: explicit, cwd: ws, mcpRoots: [`file://${ws}`], env: {} }),
       explicit,
     );
+
+    // 1b. 没有标记的显式根被跳过，继续往下找，并给出 warning（brief 里「工作区根」与实际仓库对不上的来源）
+    const unmarked = makeTemp('kirara-unmarked-');
+    const detailed = resolveWorkspaceRootDetailed({ workspaceRoot: unmarked, cwd: ws, env: {}, mcpRoots: [] });
+    assert.equal(detailed.root, ws);
+    assert.equal(detailed.source, 'cwd');
+    assert.equal(detailed.warnings.length, 1);
+    assert.match(detailed.warnings[0], /kirara-unmarked-/);
 
     // 2. mcpRoots file:// URI
     assert.equal(resolveWorkspaceRoot({ mcpRoots: [`file://${ws}`] }), ws);

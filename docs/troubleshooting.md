@@ -187,7 +187,7 @@ return Promise.resolve({
 Error: SetNamedSecurityInfoW failed (Win32 5): grantWrite(<工作区根>)
 ```
 
-而 `kirara_*` 十个工具完全正常 —— 它们走自己的子进程、**不经过沙箱**，所以那段时间反而是唯一
+而 `kirara_*` 十一个工具完全正常 —— 它们走自己的子进程、**不经过沙箱**，所以那段时间反而是唯一
 还能干活的工具。同一台机器上，工作区在 `C:` 用户目录的会话从不报这个错。
 
 **根因**（DSH 自带 `dsh-sandbox-windows-acl` 的文档原文）：
@@ -218,7 +218,7 @@ Error: SetNamedSecurityInfoW failed (Win32 5): grantWrite(<工作区根>)
 | 工具表里没有 `kirara_*` | bundle 未注册，或 DSH 没重启 | 检查 profile 的 `dsh.profile.bundles`，完全重启 DSH，开新会话 |
 | 工具调用全崩在 `undefined.prepare` | profile 里有宿主包物理副本 | `node scripts\deploy.mjs --check` 定位，然后重新部署 |
 | 工具返回 `value is not lossless JSON` | 返回值里有值为 `undefined` 的自有键 | 改成整键条件展开 |
-| `kirara_profile` 的 `workspaceRoot` 不对 | 没配置也没设 `DSH_WORKSPACE` | 在 profile 的 `cordis.patch.yml` 里覆盖，或设环境变量 |
+| `kirara_profile` 的 `workspaceRoot` 不对 | 没配置也没设 `DSH_WORKSPACE` | 在 profile 的 `cordis.patch.yml` 里覆盖，或设环境变量；0.5.0 起显式根必须自带标记（`.kirara-workspace.json` 或至少一个子仓库），`npm run doctor` 的第 2b 项会指出被跳过的根 |
 | `pwsh` 报 `SetNamedSecurityInfoW failed` | 工作区目录缺「当前用户完全控制」ACE | 跑 `diagnose-windows-sandbox-acl` |
 | 改了源码但行为没变 | `file:` 安装是拷贝，副本没刷新 | `node scripts\deploy.mjs` |
 | 明明是改文档，却被判成 `full`/`small` 要构建 | `mode=docs` 的判定词表刻意保守（缺「章节/段落」这类结构词） | 显式传 `mode: 'docs'` |
@@ -269,7 +269,7 @@ Error: SetNamedSecurityInfoW failed (Win32 5): grantWrite(<工作区根>)
 1. `node scripts/selftest.mjs` —— 工具业务逻辑（假 ctx）；
 2. `node scripts/cache-budget.mjs` —— 工具目录字节 + 每个工具的输出预算；
 3. `node scripts/host-dispatch.mjs` —— **走现行宿主 API 的真派发**：真实 cordis `Context` +
-   `ToolsService` + native 执行器，把 10 个工具挨个派发一遍，命中 iOS 分支
+   `ToolsService` + native 执行器，把 11 个工具挨个派发一遍，命中 iOS 分支
    （`target=ios` 的 `macCommands`、media 的 iOS 清单、`profile` 的 `ios` 块）。它守的正是
    「返回值被宿主拒收」这件事（lossless JSON + `output.schema`），**新增可选键的那一轮必跑**；
 4. 在真实 DSH 会话里直接调 `kirara_*` —— 唯一能证明「GUI 那条链路也接受」的路径。

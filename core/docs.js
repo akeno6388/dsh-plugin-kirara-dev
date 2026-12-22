@@ -4,7 +4,7 @@
  */
 
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { basename, join, relative, resolve } from 'node:path';
 import { asStringList, clampLine, clampText } from './budget.js';
 import { PROJECTS, projectDir } from './projects.js';
 import { toPosix } from './workspace.js';
@@ -432,16 +432,31 @@ export function getProjectDocs(base, p) {
   return value;
 }
 
-export function projectRelativeChange(change, p) {
+/**
+ * 归属用的目录名集合：登记的声明值 + 磁盘上的真实目录名（大小写不敏感）。
+ * 传了 base 才会查真实目录 —— `.kirara-workspace.json` 的 repos 覆盖把目录改名后，
+ * 回执里的 `changed[]` 跟的是 brief 里印出来的真实目录名。
+ */
+function projectDirNames(base, p) {
+  const names = [toPosix(p.dir)];
+  if (base) {
+    const real = toPosix(basename(projectDir(base, p)));
+    if (real && !names.some((n) => n.toLowerCase() === real.toLowerCase())) names.push(real);
+  }
+  return names;
+}
+
+export function projectRelativeChange(change, p, base) {
   const norm = toPosix(String(change)).replace(/^\.\//, '');
-  const dir = toPosix(p.dir);
   const lower = norm.toLowerCase();
-  const lowerDir = dir.toLowerCase();
-  if (lower === lowerDir) return '';
-  if (lower.startsWith(`${lowerDir}/`)) return norm.slice(dir.length + 1);
-  const marker = `/${lowerDir}/`;
-  const idx = lower.lastIndexOf(marker);
-  if (idx >= 0) return norm.slice(idx + dir.length + 2);
+  for (const dir of projectDirNames(base, p)) {
+    const lowerDir = dir.toLowerCase();
+    if (lower === lowerDir) return '';
+    if (lower.startsWith(`${lowerDir}/`)) return norm.slice(dir.length + 1);
+    const marker = `/${lowerDir}/`;
+    const idx = lower.lastIndexOf(marker);
+    if (idx >= 0) return norm.slice(idx + dir.length + 2);
+  }
   return norm;
 }
 
@@ -450,10 +465,12 @@ export function projectRelativePath(base, p, abs) {
   return rel.startsWith('..') ? toPosix(relative(base, abs)) : rel;
 }
 
-export function changeBelongsToProject(change, p) {
+export function changeBelongsToProject(change, p, base) {
   const norm = toPosix(change).toLowerCase();
-  const dir = toPosix(p.dir).toLowerCase();
-  return norm === dir || norm.startsWith(`${dir}/`) || norm.includes(`/${dir}/`);
+  return projectDirNames(base, p).some((dir) => {
+    const lowerDir = dir.toLowerCase();
+    return norm === lowerDir || norm.startsWith(`${lowerDir}/`) || norm.includes(`/${lowerDir}/`);
+  });
 }
 
 function basenameStem(p) {

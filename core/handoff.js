@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
-import { findProject, PROJECTS, buildLineFor, projectDir, SAFETY_RULES } from './projects.js';
+import { basename, join, relative, resolve, sep } from 'node:path';
+import { createHash } from 'node:crypto';
+import { findProject, PROJECTS, buildCommandLine, buildLineFor, projectDir, SAFETY_RULES } from './projects.js';
 import {
   changeBelongsToProject,
   docScopes,
@@ -18,8 +19,10 @@ import {
   normalizeLf,
   readJsonUtf8,
   resolveWorkspaceRoot,
+  resolveWorkspaceRootDetailed,
   toPosix,
   toWorkspaceRelPath,
+  WORKSPACE_CONFIG_FILE,
 } from './workspace.js';
 import { briefMarkdown, CLOSE_PROMPT, handoffPrompt } from './prompts.js';
 
@@ -228,9 +231,15 @@ export function handoffCheckReport(runDir, textOrObj, runId) {
     const abs = rel ? resolve(shotsDir, rel) : '';
     const inside = Boolean(abs) && abs.toLowerCase().startsWith(shotsPrefix);
     let exists = false;
+    let sha256 = '';
     if (inside) {
       try {
-        exists = statSync(abs).isFile();
+        if (statSync(abs).isFile()) {
+          exists = true;
+          // 内容指纹：DSH 侧的核验此前只 stat「在不在」，两张逐字节相同的图被当成两份证据也照样 pass
+          // （KH-20261208-2314：shot-04 / shot-05 同 md5，其中一张还是某条 pass 的唯一举证）。
+          sha256 = createHash('sha256').update(readFileSync(abs)).digest('hex');
+        }
       } catch {
         exists = false;
       }
@@ -239,10 +248,19 @@ export function handoffCheckReport(runDir, textOrObj, runId) {
       path: original || '(空路径)',
       exists,
       ...(inside ? {} : { outside: true }),
+      ...(sha256 ? { sha256 } : {}),
       ...(typeof s?.state === 'string' && s.state ? { state: s.state } : {}),
       ...(typeof s?.note === 'string' && s.note ? { note: s.note } : {}),
     };
   });
+  const shotsByHash = new Map();
+  for (const s of screenshots) {
+    if (!s.sha256) continue;
+    const list = shotsByHash.get(s.sha256) || [];
+    list.push(s.path);
+    shotsByHash.set(s.sha256, list);
+  }
+  const duplicateScreenshots = [...shotsByHash.values()].filter((paths) => paths.length > 1);
 
   const v = raw.verification && typeof raw.verification === 'object' ? raw.verification : {};
   const buildState = String(v.build || '')
@@ -278,6 +296,7 @@ export function handoffCheckReport(runDir, textOrObj, runId) {
     docsHint: handoffStringList(raw.docsHint),
     openIssues,
     missingScreenshots,
+    ...(duplicateScreenshots.length ? { duplicateScreenshots } : {}),
     ...(risks.length ? { risks } : {}),
     ...(executedOn ? { executedOn } : {}),
     ...(blockedBy ? { blockedBy } : {}),
@@ -320,7 +339,7 @@ export function handoffStatVerification(base, v) {
 
 export async function handoffRerunVerification(base, v, opts = {}) {
   const changedFiles = (v.changed || []).map((c) => String(c.file || '').trim()).filter(Boolean);
-  const keys = PROJECTS.filter((p) => changedFiles.some((f) => changeBelongsToProject(f, p))).map(
+  const keys = PROJECTS.filter((p) => changedFiles.some((f) => changeBelongsToProject(f, p, base))).map(
     (p) => p.key,
   );
   if (!keys.length) {
@@ -337,7 +356,7 @@ export async function handoffRerunVerification(base, v, opts = {}) {
   const mismatches = [];
   for (const key of keys) {
     const p = findProject(key);
-    const projectFiles = changedFiles.filter((f) => changeBelongsToProject(f, p));
+    const projectFiles = changedFiles.filter((f) => changeBelongsToProject(f, p, base));
     const androidOnlyMedia =
       key === 'media' &&
       projectFiles.length > 0 &&
@@ -395,17 +414,37 @@ export async function handoffRerunVerification(base, v, opts = {}) {
     if (reported === 'ok' && r.ok !== true) mismatches.push(`${key} 回执写 ok，DSH 复跑失败`);
     if (reported === 'failed' && r.ok === true) mismatches.push(`${key} 回执写 failed，DSH 复跑通过`);
   }
+  // `skipped` 此前是免检通行证：mismatch 只看 ok / failed，回执写 skipped 就能不解释任何事
+  // （KH-20261208-2111 / -2314 都是 skipped，而 commands[] 里全是 exit 0）。
+  // 现在 DSH 复跑通过而回执写 skipped 会记成 openIssue —— 不阻塞 close，但收尾时必须看见。
+  const passed = runs.filter((r) => !r.skipped && r.ok === true).map((r) => r.project);
+  const issues = [];
+  if (reported === 'skipped' && passed.length) {
+    issues.push(`回执写 build=skipped，但 DSH 复跑通过（${passed.join(' / ')}）—— 回执的构建字段与事实不符`);
+  }
   return {
     runs,
     mismatches,
-    note:
-      reported === 'skipped' ? '回执写 build=skipped，DSH 代跑了一次（不算矛盾）' : '',
+    issues,
+    note: reported === 'skipped' ? '回执写 build=skipped，DSH 代跑了一次' : '',
   };
 }
 
-function updateLatestJson(dirRoot, base, { runId, dir, status, openedOn, executedOn, updatedAt }) {
+function updateLatestJson(
+  dirRoot,
+  base,
+  { runId, dir, status, openedOn, executedOn, updatedAt, receiptStatus, mode, projects, openedAt, closedAt },
+) {
   const latestPath = join(dirRoot, 'latest.json');
   const existing = readLatestHandoff(dirRoot) || {};
+  // 只增字段（schemaVersion 不变）：latest.json 此前只有生命周期 status，
+  // 看不出回执是 partial / blocked、涉及哪些端、什么时候开的 / 关的。
+  // existing 只有在**同一次 run** 时才继承：新一轮 open 不能把上一轮的 closedAt / receiptStatus 带过来。
+  const sameRun = existing.runId === runId || existing.id === runId;
+  const keep = (key, value) => {
+    if (value !== undefined && value !== null && value !== '') return { [key]: value };
+    return sameRun && existing[key] !== undefined ? { [key]: existing[key] } : {};
+  };
   const payload = {
     schemaVersion: 1,
     id: runId,
@@ -414,14 +453,63 @@ function updateLatestJson(dirRoot, base, { runId, dir, status, openedOn, execute
     status,
     openedOn: openedOn || existing.openedOn || process.platform,
     ...(executedOn ? { executedOn } : existing.executedOn ? { executedOn: existing.executedOn } : {}),
+    ...keep('mode', mode),
+    ...keep('projects', projects),
+    ...keep('openedAt', openedAt),
+    ...keep('closedAt', closedAt),
+    ...keep('receiptStatus', receiptStatus),
     updatedAt: updatedAt || new Date().toISOString(),
   };
   atomicWriteJson(latestPath, payload);
   return latestPath;
 }
 
+function sameWorkspaceRoot(a, b) {
+  const ra = resolve(String(a || ''));
+  const rb = resolve(String(b || ''));
+  if (ra === rb) return true;
+  return process.platform === 'darwin' || process.platform === 'win32'
+    ? ra.toLowerCase() === rb.toLowerCase()
+    : false;
+}
+
+/**
+ * 单一 base 真值：open 把解析到的 workspaceRoot 写进 meta.json，之后每个动作都用同一个根。
+ * 4 次真实外协的 brief 写的是 /Users/cyberneko/works，而交接目录与 close 的磁盘核验落在
+ * …/Kirara Server Project 下 —— 根不一致时宁可拒绝，也不让收尾悄悄换一个根去核验。
+ * force:true 时按 open 记下的根执行（回执里的相对路径是相对那个根写的）。
+ */
+function handoffBaseGuard(meta, currentBase, args, action, runId) {
+  const metaRoot = typeof meta?.workspaceRoot === 'string' ? meta.workspaceRoot.trim() : '';
+  if (!metaRoot || sameWorkspaceRoot(metaRoot, currentBase)) {
+    return { ok: true, base: currentBase, metaRoot };
+  }
+  if (args.force !== true) {
+    return {
+      ok: false,
+      result: {
+        ok: false,
+        action,
+        runId,
+        error:
+          `工作区根与 open 时不一致：meta.json 记录的是 ${metaRoot}，当前解析到的是 ${currentBase}。` +
+          '为避免在另一个根下读写交接单，本次操作被拒绝。',
+        nextStep:
+          `把 workspaceRoot / KIRARA_WORKSPACE_ROOT 改回 ${metaRoot}（open 时用的那个根）再重试；` +
+          '确认就是要跨根操作时传 force:true。',
+      },
+    };
+  }
+  return { ok: true, base: metaRoot, metaRoot, forced: true };
+}
+
+/** 需求原文里的「不要截图 / 不要构建」类禁止项（与 brief 第 3、7 节的要求对冲时用）。 */
+const NO_SHOTS_RE = /(?:不要|不用|无需|不需要|别|禁止|不跑|不做|跳过)[^，。；\n]{0,8}(?:截图|视觉|实机|验收|看界面)/;
+const NO_BUILD_RE = /(?:不要|不用|无需|不需要|别|禁止|不跑|不做|跳过)[^，。；\n]{0,8}(?:构建|编译|build)/i;
+
 export function executeHandoffOpen(args, opts = {}) {
-  const base = resolveWorkspaceRoot(opts);
+  const detailed = resolveWorkspaceRootDetailed(opts);
+  const base = detailed.root;
   const posixBase = toPosix(base);
   const isProfileDir = /(?:^|\/)(?:\.dsh|dsh)\/profiles(?:\/|$)/i.test(posixBase);
   if (isProfileDir && !hasKiraraWorkspaceMarker(base)) {
@@ -432,6 +520,21 @@ export function executeHandoffOpen(args, opts = {}) {
       nextStep:
         '请先运行 `node bin/kirara-setup.js --workspace <Kirara工作区根目录>` 生成 ~/.kirara-dev/config.json，' +
         '或在 profile / 环境变量中显式配置 workspaceRoot / KIRARA_WORKSPACE_ROOT。',
+    };
+  }
+  // 显式根没标记、被跳过而解析到了另一个根：写操作不许「悄悄换个地方写」。
+  if (detailed.rejected.length && args.force !== true) {
+    const first = detailed.rejected[0];
+    return {
+      ok: false,
+      action: 'open',
+      error:
+        `${first.label} 指向的 ${first.path} 下没有任何 Kirara 仓库或 ${WORKSPACE_CONFIG_FILE}，` +
+        `而实际解析到的工作区根是 ${base} —— 为避免把交接单写进「不是配置的那个根」，本次 open 被拒绝。`,
+      nextStep:
+        `把 ${first.label} 改成 ${base}，或在该目录放一份 ${WORKSPACE_CONFIG_FILE}` +
+        `（node bin/kirara-setup.js --workspace ${base} --write-workspace-config）再重试；` +
+        `确认就是要写进 ${base} 时传 force:true。`,
     };
   }
   const dirRoot = handoffRoot(base, opts);
@@ -464,6 +567,29 @@ export function executeHandoffOpen(args, opts = {}) {
     };
   }
 
+  // 需求原文与外协模板冲突：原文禁止截图 / 构建，而 brief 第 3、7 节要求真跑构建 + 视觉环。
+  // KH-20261208-2111 就是这样交出去的 —— 外部实现者照原文做了（0 张截图），两条需求实际没做出来，
+  // 下一轮才发现。所以冲突必须在 open 之前拦下，而不是写进 brief 让人自己分辨。
+  const conflicts = [];
+  if (!route.docsOnly) {
+    const noShots = request.match(NO_SHOTS_RE)?.[0];
+    if (noShots && route.uiChange) conflicts.push(`需求原文写了「${noShots}」，而本轮命中界面/交互信号，brief 第 7 节要求视觉环（截图留证）`);
+    const noBuild = request.match(NO_BUILD_RE)?.[0];
+    if (noBuild) conflicts.push(`需求原文写了「${noBuild}」，而 brief 第 3 节要求真跑构建（exit 0 才算过）`);
+  }
+  if (conflicts.length && args.force !== true) {
+    return {
+      ok: false,
+      action: 'open',
+      error: `需求原文与外协模板冲突：${conflicts.join('；')}。`,
+      conflicts,
+      nextStep:
+        '二选一：① 把需求原文里的禁止项去掉（构建 / 截图是交接包的硬要求）；' +
+        '② 确认「以需求原文为准」后传 force:true —— 冲突会写进 brief 第 1 节，' +
+        '收尾时缺构建 / 缺截图要按 openIssue 处理，不能当 done。',
+    };
+  }
+
   if (typeof opts.onClearWindow === 'function') opts.onClearWindow();
 
   const stamp = handoffStamp();
@@ -472,17 +598,19 @@ export function executeHandoffOpen(args, opts = {}) {
   const briefPath = join(dir, 'brief.md');
   const promptPath = join(dir, 'prompt.md');
 
+  const platform = opts.platform || process.platform;
   const targets = route.keys.map((k) => {
     const p = findProject(k);
     return {
       key: p.key,
       title: p.title,
-      dir: p.dir,
+      // 真实目录名（大小写 / .kirara-workspace.json 的 repos 覆盖都算数），不是登记的声明值。
+      dir: basename(projectDir(base, p)),
       stack: p.stack,
       tfm: p.tfm ?? null,
-      command: `${p.build.cmd} ${p.build.args.join(' ')}`,
-      buildLine: buildLineFor(p),
-      ...(p.ios ? { klibLine: `${p.build.cmd} ${p.ios.klibTasks.join(' ')}` } : {}),
+      command: buildCommandLine(p, p.build.args, platform),
+      buildLine: buildLineFor(p, platform),
+      ...(p.ios ? { klibLine: buildCommandLine(p, p.ios.klibTasks, platform) } : {}),
       artifact: p.apk ?? null,
       constraints: p.constraints,
       docs: docsForProject(base, p, route.iosFocus, request).slice(0, 4),
@@ -550,6 +678,7 @@ export function executeHandoffOpen(args, opts = {}) {
     executor,
     safety: SAFETY_RULES,
     forcedExploration: violations.map((x) => `${x.why}（${x.name}×${x.n}）`),
+    conflicts,
   };
   const brief = normalizeLf(briefMarkdown(ctx));
   const prompt = normalizeLf(handoffPrompt(ctx));
@@ -590,6 +719,7 @@ export function executeHandoffOpen(args, opts = {}) {
     codeHints,
     safety: SAFETY_RULES,
     checklist,
+    ...(conflicts.length ? { conflicts } : {}),
   });
 
   const relDir = handoffMetaPath(base, dir);
@@ -602,6 +732,8 @@ export function executeHandoffOpen(args, opts = {}) {
     openedOn: process.platform,
     executedOn: null,
     closedAt: null,
+    // 单一 base 真值：pickup / submit / close 都以这里记下的根为准。
+    workspaceRoot: base,
     projects: route.keys,
     mode: route.mode,
     executor,
@@ -620,6 +752,9 @@ export function executeHandoffOpen(args, opts = {}) {
     status: 'open',
     openedOn: process.platform,
     updatedAt: stamp.iso,
+    mode: route.mode,
+    projects: route.keys,
+    openedAt: stamp.iso,
   });
 
   return {
@@ -640,8 +775,13 @@ export function executeHandoffOpen(args, opts = {}) {
     checklist,
     safety: SAFETY_RULES,
     ...(wantInline ? { brief } : {}),
-    ...(violations.length
-      ? { openIssues: violations.map((x) => `交接前已越界探查：${x.why}（${x.name}×${x.n}）`) }
+    ...(violations.length || conflicts.length
+      ? {
+          openIssues: [
+            ...violations.map((x) => `交接前已越界探查：${x.why}（${x.name}×${x.n}）`),
+            ...conflicts.map((c) => `需求原文与模板冲突（已 force 放行）：${c}`),
+          ],
+        }
       : {}),
     nextStep:
       (executor === 'chat'
@@ -688,6 +828,9 @@ export function executeHandoffPickup(args = {}, opts = {}) {
           : '请等待 DSH 打开新的交接任务。',
     };
   }
+  const guard = handoffBaseGuard(meta, base, args, 'pickup', runId);
+  if (!guard.ok) return guard.result;
+  const root = guard.base;
   const promptPath = join(dir, 'prompt.md');
   const briefPath = join(dir, 'brief.md');
   const prompt = existsSync(promptPath) ? readFileSync(promptPath, 'utf8') : '';
@@ -695,14 +838,14 @@ export function executeHandoffPickup(args = {}, opts = {}) {
   return {
     ok: true,
     runId,
-    workspaceRoot: base,
-    dir: handoffMetaPath(base, dir),
+    workspaceRoot: root,
+    dir: handoffMetaPath(root, dir),
     status: meta?.status || 'open',
     ...(meta ? { meta } : {}),
-    briefPath: handoffMetaPath(base, briefPath),
-    promptPath: handoffMetaPath(base, promptPath),
-    shotsDir: handoffMetaPath(base, join(dir, 'shots')),
-    receiptPath: handoffMetaPath(base, join(dir, 'receipt.json')),
+    briefPath: handoffMetaPath(root, briefPath),
+    promptPath: handoffMetaPath(root, promptPath),
+    shotsDir: handoffMetaPath(root, join(dir, 'shots')),
+    receiptPath: handoffMetaPath(root, join(dir, 'receipt.json')),
     prompt,
     ...(brief ? { brief } : {}),
     hostPlatform: process.platform,
@@ -732,6 +875,9 @@ export function executeHandoffSubmitReceipt(args = {}, opts = {}) {
       error: `任务 ${runId} 已关闭（status=closed），不能再覆盖回执。`,
     };
   }
+  const guard = handoffBaseGuard(meta, base, args, 'submit_receipt', runId);
+  if (!guard.ok) return guard.result;
+  const root = guard.base;
 
   const rawInput = args.receipt ?? args;
   const checked = handoffCheckReport(dir, rawInput, runId);
@@ -781,13 +927,17 @@ export function executeHandoffSubmitReceipt(args = {}, opts = {}) {
       receiptSubmittedAt: nowIso,
     });
   }
-  updateLatestJson(dirRoot, base, {
+  updateLatestJson(dirRoot, root, {
     runId,
     dir,
     status: 'ready_to_close',
     openedOn: meta?.openedOn,
     executedOn,
     updatedAt: nowIso,
+    receiptStatus: v.status,
+    mode: meta?.mode,
+    projects: meta?.projects,
+    openedAt: meta?.openedAt,
   });
 
   return {
@@ -795,7 +945,7 @@ export function executeHandoffSubmitReceipt(args = {}, opts = {}) {
     runId,
     status: 'ready_to_close',
     executedOn,
-    receiptPath: handoffMetaPath(base, receiptPath),
+    receiptPath: handoffMetaPath(root, receiptPath),
     changed: normalizedChanged.map((c) => c.file),
     nextStep: '已写入 receipt.json 并推进状态为 ready_to_close，请回到 DSH 说“收尾”。',
   };
@@ -940,6 +1090,12 @@ export function renderHandoffReportMarkdown({
     lines.push(`  - \`${s.path}\` [${stateLabel}]${metaParts.length ? `（${metaParts.join(' · ')}）` : ''}`);
   }
   const missingScreenshots = Array.isArray(v.missingScreenshots) ? v.missingScreenshots : [];
+  const duplicateScreenshots = Array.isArray(v.duplicateScreenshots) ? v.duplicateScreenshots : [];
+  if (duplicateScreenshots.length > 0) {
+    lines.push(
+      `- ⚠️ **逐字节重复**：${duplicateScreenshots.map((group) => group.map((p) => `\`${p}\``).join(' = ')).join('；')}（同一张图不能当两份证据）`,
+    );
+  }
   if (missingScreenshots.length > 0) {
     lines.push('', `> **缺失截图提示**：以下 ${missingScreenshots.length} 张截图在 \`shots/\` 下未找到：${missingScreenshots.map((p) => `\`${p}\``).join('、')}`);
   }
@@ -1036,6 +1192,9 @@ export async function executeHandoffClose(args, opts = {}) {
       nextStep: '若要重跑校验可传 force: true；否则开始下一轮任务。',
     };
   }
+  const guard = handoffBaseGuard(meta, base, args, 'close', runId);
+  if (!guard.ok) return guard.result;
+  const root = guard.base;
 
   let report = String(args.report || '');
   let fromReceiptFile = false;
@@ -1075,10 +1234,33 @@ export async function executeHandoffClose(args, opts = {}) {
     ? String(args.verifyBuild)
     : 'off';
   const verifyIssues = [];
+  if (guard.forced) {
+    verifyIssues.push(
+      `工作区根与 open 时不一致（open=${guard.metaRoot}，当前=${base}），已 force 放行；磁盘核验按 open 记下的根执行`,
+    );
+  }
+  // 截图逐字节重复：同一张图被当成两份证据（KH-20261208-2314 的 shot-04 / shot-05）。
+  if (v.duplicateScreenshots?.length) {
+    const dupPaths = v.duplicateScreenshots.flat();
+    const dupPass = v.verification.acceptance.filter(
+      (a) => a.result === 'pass' && a.evidence && dupPaths.some((p) => a.evidence.includes(basename(p))),
+    );
+    verifyIssues.push(
+      `截图逐字节重复 ${v.duplicateScreenshots.length} 组（${v.duplicateScreenshots
+        .slice(0, 2)
+        .map((paths) => paths.join(' = '))
+        .join('；')}）—— 同一张图不能当两份证据` +
+        (dupPass.length ? `；以下 pass 的证据指向重复截图：${dupPass.map((a) => a.item).join('、')}` : ''),
+    );
+  }
+  // status=blocked 却没写 blockedBy：4 次真实外协全部缺这一项，收尾时根本不知道被什么挡住。
+  if (v.status === 'blocked' && !v.blockedBy) {
+    verifyIssues.push('回执 status=blocked 但没写 blockedBy —— 不知道被什么挡住就没法决定下一步');
+  }
   let dshStat;
   let dshRerun;
   if (verifyMode !== 'off') {
-    dshStat = handoffStatVerification(base, v);
+    dshStat = handoffStatVerification(root, v);
     if (dshStat.changedMissing.length) {
       verifyIssues.push(
         `DSH stat：changed[] 里 ${dshStat.changedMissing.length} 个路径不存在（${dshStat.changedMissing.slice(0, 2).join(', ')}）`,
@@ -1086,10 +1268,12 @@ export async function executeHandoffClose(args, opts = {}) {
     }
   }
   if (verifyMode === 'rerun') {
-    dshRerun = await handoffRerunVerification(base, v, opts);
+    dshRerun = await handoffRerunVerification(root, v, opts);
     if (dshRerun.mismatches.length) {
       verifyIssues.push(`DSH 复跑与回执自述不一致：${dshRerun.mismatches.slice(0, 2).join('；')}`);
     }
+    // 回执写 build=skipped 而 DSH 复跑通过：字段与事实不符（不阻塞 close，但必须看见）。
+    if (dshRerun.issues?.length) verifyIssues.push(...dshRerun.issues);
   }
 
   const executedOn = v.executedOn || meta?.executedOn || undefined;
@@ -1157,19 +1341,24 @@ export async function executeHandoffClose(args, opts = {}) {
       ...(executedOn ? { executedOn } : {}),
       files: {
         ...(meta.files && typeof meta.files === 'object' ? meta.files : {}),
-        reportJson: handoffMetaPath(base, reportJsonPath),
-        reportMd: handoffMetaPath(base, reportPath),
+        reportJson: handoffMetaPath(root, reportJsonPath),
+        reportMd: handoffMetaPath(root, reportPath),
       },
     });
   }
   if (!latest || latest.runId === runId || latest.id === runId) {
-    updateLatestJson(dirRoot, base, {
+    updateLatestJson(dirRoot, root, {
       runId,
       dir,
       status: 'closed',
       openedOn: meta?.openedOn,
       executedOn,
       updatedAt: stamp.iso,
+      receiptStatus: v.status,
+      mode: meta?.mode,
+      projects: meta?.projects,
+      openedAt: meta?.openedAt,
+      closedAt: stamp.iso,
     });
   }
 
@@ -1186,6 +1375,7 @@ export async function executeHandoffClose(args, opts = {}) {
     docsHint: v.docsHint,
     openIssues,
     missingScreenshots: v.missingScreenshots,
+    ...(v.duplicateScreenshots?.length ? { duplicateScreenshots: v.duplicateScreenshots } : {}),
     ...(v.blockedBy ? { blockedBy: v.blockedBy } : {}),
     reportPath,
     reportJsonPath,

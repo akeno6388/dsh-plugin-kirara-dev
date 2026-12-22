@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   atomicWriteFile,
   atomicWriteJson,
+  hasKiraraWorkspaceMarker,
   readJsonUtf8,
   readUserWorkspaceConfig,
   resolveWorkspaceRoot,
@@ -309,6 +310,28 @@ export async function runDoctor(cliArgs, log = console.log) {
       `root=${paths.workspaceRoot} (${presentCount}/${PROJECTS.length} repos: ` +
       repoPresence.map((r) => `${r.key}=${r.present ? 'ok' : 'missing'}`).join(', ') +
       `, ${WORKSPACE_CONFIG_FILE}=${wsCfgExists ? 'present' : 'absent'}, userConfig=${userCfgOk ? paths.userConfigFile : 'missing'})`,
+  });
+
+  // 2b. 配置的 workspaceRoot 是否自带标记。0.5.0 起，没有标记的显式根会被解析器跳过
+  // （4 次真实外协的 brief 根与交接目录对不上，就是从这一层漏下去的），这里把它显式说出来。
+  const configuredRoots = [
+    ['--workspace', paths.explicitWorkspace],
+    ['KIRARA_WORKSPACE_ROOT', process.env.KIRARA_WORKSPACE_ROOT],
+    [paths.userConfigFile, userCfg?.workspaceRoot],
+  ].filter(([, v]) => String(v || '').trim());
+  const unmarkedRoots = configuredRoots.filter(([, v]) => !hasKiraraWorkspaceMarker(resolve(String(v))));
+  checks.push({
+    name: '2b. Configured workspaceRoot markers',
+    status: unmarkedRoots.length === 0 ? 'pass' : 'warn',
+    detail:
+      configuredRoots.length === 0
+        ? 'no explicit workspaceRoot configured (resolved from DSH_WORKSPACE / cwd)'
+        : configuredRoots
+            .map(([label, v]) => {
+              const marked = hasKiraraWorkspaceMarker(resolve(String(v)));
+              return `${label}=${resolve(String(v))} ${marked ? 'marked' : 'UNMARKED (will be skipped)'}`;
+            })
+            .join('; '),
   });
 
   // 3. Antigravity MCP & Skills

@@ -1,5 +1,12 @@
 # 01 · kirara-dev 插件工具事实底稿
 
+> ⚠️ **历史底稿，不要照抄。** 本文按 2026-11 的 `lib/impl.js`（5831 行，插件 0.3.0）写成，
+> 行号与结构在那之后已经全部失效：重构（`7597a4c`）把实现拆进 `core/`（19 个模块），
+> `lib/impl.js` 只剩 DSH 适配层；`kirara_route` 已并入 `kirara_start(detail="route")`；
+> 0.5.0 又加了交接窗口硬门禁、open 前的冲突门禁与单一工作区根。
+> 它保留作**追溯**（当时为什么这么判、哪些坑已经踩过）；现行事实以
+> [`docs/architecture.md`](../../architecture.md)、[`docs/handoff.md`](../../handoff.md) 与代码为准。
+
 口径：**唯一权威是代码**（`lib/impl.js`，5831 行；`lib/index.js` 只是自更新外壳）。README / docs 只作补充，冲突处见 §10。
 下文的 `impl.js:NNN` 均指 `dsh-plugin-kirara-dev/lib/impl.js` 的行号。插件版本 0.3.0（`package.json:3`），发版印章 `lib/build-info.js:6`。
 

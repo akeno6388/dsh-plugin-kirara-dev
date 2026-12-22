@@ -217,7 +217,14 @@ try {
   });
   const empty = sectionTitles.filter((_, i) => bodies[i].length < 20);
   check(empty.length === 0, '九节都有正文（不是只留标题）', empty.length ? `空节: ${empty.join(' / ')}` : `最短正文 ${Math.min(...bodies.map((b) => b.length))} 字符`);
-  check(/gradlew\.bat assembleDebug/.test(brief), 'brief 含 media 的构建命令');
+  // 构建命令按**本机平台**给：Windows 是 gradlew.bat，其它平台是 sh ./gradlew
+  // （4 次真实外协的 brief 在 macOS 上也写 gradlew.bat —— 外部实现者照着跑会找不到命令）。
+  const wantBuildCmd = process.platform === 'win32' ? /gradlew\.bat assembleDebug/ : /sh \.\/gradlew assembleDebug/;
+  check(wantBuildCmd.test(brief), `brief 含 media 的构建命令（${process.platform}）`);
+  check(
+    process.platform === 'win32' || !/gradlew\.bat/.test(brief),
+    '非 Windows 上 brief 不再出现 gradlew.bat',
+  );
   check(/dotnet\.exe/.test(brief) && /build-server shutdown/.test(brief), 'brief 原样带上 SAFETY_RULES 的两条红线');
   check(/Kirara_Media\/app\/docs\/.*:\d+/.test(brief), 'brief 第 6 节带 文件:行号 的文档命中');
   check(brief.includes('shots/'), 'brief 指明截图写进 shots/');
@@ -525,6 +532,232 @@ try {
   );
   check(/请更新 PROJECTS/.test(dirtyProfile.text), '⚠️ 行给出可操作的下一步（更新 PROJECTS）');
   writeFileSync(iosReadme, '# iosApp\n', 'utf8');
+
+  // ── 14. 回执核验的新增 openIssue：截图逐字节重复 / blocked 缺 blockedBy / skipped 却复跑通过 ──
+  console.log('\n=== 14. 回执核验的新增 openIssue ===');
+  {
+    const openDup = await call({ action: 'open', request: '给安卓端设置页加一个暗色模式开关' });
+    const shotsDir = join(openDup.value.dir, 'shots');
+    const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+    writeFileSync(join(shotsDir, 'shot-04.png'), png);
+    writeFileSync(join(shotsDir, 'shot-05.png'), png); // 逐字节相同
+    writeFileSync(join(shotsDir, 'shot-06.png'), Buffer.concat([png, Buffer.from([1])])); // 内容不同
+    const dupClose = await call({
+      action: 'close',
+      runId: openDup.value.runId,
+      report: JSON.stringify({
+        status: 'done',
+        summary: '改完了，两张状态图都截了',
+        changed: [{ file: 'Kirara_Media/app/src/main/java/com/akeno/kirara/SettingsScreen.kt' }],
+        screenshots: [
+          { path: 'shots/shot-04.png', state: '浅色' },
+          { path: 'shots/shot-05.png', state: '深色' },
+          { path: 'shots/shot-06.png', state: '对比' },
+        ],
+        verification: {
+          build: 'ok',
+          uiLoop: 'closed',
+          acceptance: [{ item: '深色模式生效', result: 'pass', evidence: 'shot-05.png' }],
+        },
+      }),
+    });
+    check(dupClose.value.ok === true, '带重复截图的回执仍然 close 成功（不整体失败）', dupClose.value.error || '');
+    check(
+      JSON.stringify(dupClose.value.duplicateScreenshots || []) ===
+        JSON.stringify([['shots/shot-04.png', 'shots/shot-05.png']]),
+      '逐字节相同的截图被点名（内容不同的第三张不算）',
+      JSON.stringify(dupClose.value.duplicateScreenshots ?? null),
+    );
+    const dupIssue = (dupClose.value.openIssues || []).find((x) => /逐字节重复/.test(x));
+    check(Boolean(dupIssue), '重复截图写进 openIssues', dupIssue || '(无)');
+    check(/深色模式生效/.test(dupIssue || ''), 'openIssue 点名证据指向重复截图的 pass 项');
+    check(/逐字节重复/.test(dupClose.value.nextStep || ''), 'nextStep 也明说重复截图');
+    check(
+      /逐字节重复/.test(readFileSync(join(openDup.value.dir, 'report.md'), 'utf8')),
+      'report.md 的视觉环一节列出重复组',
+    );
+
+    // status=blocked 却没写 blockedBy
+    const openBlocked = await call({ action: 'open', request: '给安卓端设置页加一个暗色模式开关' });
+    const blockedReport = { status: 'blocked', summary: '没设备，停在半路', changed: [] };
+    const blockedClose = await call({
+      action: 'close',
+      runId: openBlocked.value.runId,
+      report: JSON.stringify(blockedReport),
+    });
+    check(blockedClose.value.ok === true, 'blocked 回执 close 成功', blockedClose.value.error || '');
+    check(
+      (blockedClose.value.openIssues || []).some((x) => /blockedBy/.test(x)),
+      'status=blocked 但缺 blockedBy → openIssue',
+      (blockedClose.value.openIssues || []).join(' | '),
+    );
+    const withBlockedBy = await call({
+      action: 'close',
+      runId: openBlocked.value.runId,
+      force: true,
+      report: JSON.stringify({ ...blockedReport, blockedBy: '本机没有在线的 Android 设备' }),
+    });
+    check(
+      withBlockedBy.value.ok === true && !(withBlockedBy.value.openIssues || []).some((x) => /blockedBy/.test(x)),
+      '写了 blockedBy 就不再报这条',
+      (withBlockedBy.value.openIssues || []).join(' | ') || '(无)',
+    );
+
+    // build=skipped 而 DSH 复跑通过
+    const openSkipped = await call({ action: 'open', request: '给安卓端设置页加一个暗色模式开关' });
+    const skippedClose = await call({
+      action: 'close',
+      runId: openSkipped.value.runId,
+      verifyBuild: 'rerun',
+      report: JSON.stringify({
+        status: 'done',
+        summary: '改完了，构建没跑',
+        changed: [{ file: 'Kirara_Media/app/src/main/java/com/akeno/kirara/SettingsScreen.kt' }],
+        verification: { build: 'skipped', uiLoop: 'n/a', acceptance: [] },
+      }),
+    });
+    check(skippedClose.value.ok === true, 'build=skipped 的回执 close 成功', skippedClose.value.error || '');
+    const skipIssue = (skippedClose.value.openIssues || []).find((x) => /build=skipped/.test(x));
+    check(Boolean(skipIssue), '回执写 skipped 而 DSH 复跑通过 → openIssue（不再是免检通行证）', skipIssue || '(无)');
+    check(
+      !(skippedClose.value.openIssues || []).some((x) => /不一致/.test(x)),
+      'skipped 不再被算成「与复跑不一致」的 mismatch',
+    );
+  }
+
+  // ── 15. open 前的冲突门禁 / 单一 base 真值 / latest.json 增补 ─────────────────
+  console.log('\n=== 15. 冲突门禁、单一 base 真值与 latest.json ===');
+  {
+    const conflict = await call({ action: 'open', request: '给安卓端设置页加一个暗色模式开关，不要截图' });
+    check(
+      conflict.value.ok === false && Array.isArray(conflict.value.conflicts) && conflict.value.conflicts.length === 1,
+      '需求原文禁止截图而路由要求视觉环 → open 被拒',
+      conflict.value.error || '',
+    );
+    check(
+      !readdirSync(handoffRoot).some((n) => n === conflict.value.runId),
+      '被拒的 open 不建目录',
+    );
+    const forced = await call({ action: 'open', request: '给安卓端设置页加一个暗色模式开关，不要截图', force: true });
+    check(forced.value.ok === true, 'force:true 放行', forced.value.error || '');
+    const forcedBrief = readFileSync(join(forced.value.dir, 'brief.md'), 'utf8');
+    check(
+      /需求原文与本模板冲突/.test(forcedBrief) && /以需求原文为准/.test(forcedBrief),
+      '冲突写进 brief 第 1 节（以需求原文为准）',
+    );
+    check((forced.value.openIssues || []).some((x) => /冲突/.test(x)), '冲突进 openIssues');
+
+    const latestOpen = readJsonSafe(join(handoffRoot, 'latest.json'));
+    check(
+      latestOpen?.runId === forced.value.runId &&
+        latestOpen?.mode === 'full' &&
+        Array.isArray(latestOpen.projects) &&
+        latestOpen.projects.includes('media') &&
+        typeof latestOpen.openedAt === 'string',
+      'latest.json 带 mode / projects / openedAt',
+      JSON.stringify(latestOpen),
+    );
+    check(
+      latestOpen?.receiptStatus === undefined && latestOpen?.closedAt === undefined,
+      'open 阶段还没有 receiptStatus / closedAt',
+    );
+
+    // 单一 base 真值：open 记下 workspaceRoot，pickup / submit / close 在别的根下必须拒绝
+    const meta1 = readJsonSafe(join(forced.value.dir, 'meta.json'));
+    check(meta1?.workspaceRoot === tmp, 'meta.json 记下 open 时的 workspaceRoot', meta1?.workspaceRoot || '(缺)');
+    const core = await import(new URL('../core/handoff.js', import.meta.url).href);
+    const other = mkdtempSync(join(tmpdir(), 'kirara-handoff-other-'));
+    try {
+      writeFileSync(join(other, '.kirara-workspace.json'), JSON.stringify({ schemaVersion: 1 }));
+      const otherOpts = { workspaceRoot: other, handoffDir: handoffRoot };
+      const mismatch = /工作区根与 open 时不一致/;
+      const pickupBad = core.executeHandoffPickup({ runId: forced.value.runId }, otherOpts);
+      check(pickupBad.ok === false && mismatch.test(pickupBad.error || ''), 'pickup 在另一个根下被拒', pickupBad.error || '');
+      const pickupForced = core.executeHandoffPickup({ runId: forced.value.runId, force: true }, otherOpts);
+      check(
+        pickupForced.ok === true && pickupForced.workspaceRoot === tmp,
+        'force 后按 open 记下的根返回',
+        pickupForced.workspaceRoot || pickupForced.error || '',
+      );
+      const submitBad = core.executeHandoffSubmitReceipt(
+        { runId: forced.value.runId, receipt: { status: 'done', summary: 'x', changed: [] } },
+        otherOpts,
+      );
+      check(submitBad.ok === false && mismatch.test(submitBad.error || ''), 'submit 在另一个根下被拒', submitBad.error || '');
+      const closeBad = await core.executeHandoffClose(
+        { runId: forced.value.runId, report: JSON.stringify(report) },
+        otherOpts,
+      );
+      check(closeBad.ok === false && mismatch.test(closeBad.error || ''), 'close 在另一个根下被拒', closeBad.error || '');
+      check(!existsSync(join(forced.value.dir, 'report.json')), '被拒的 close 没有写 report.json');
+      const closeForced = await core.executeHandoffClose(
+        { runId: forced.value.runId, report: JSON.stringify(report), verifyBuild: 'stat', force: true },
+        otherOpts,
+      );
+      check(
+        closeForced.ok === true &&
+          (closeForced.openIssues || []).some((x) => mismatch.test(x)) &&
+          closeForced.verification?.dshStat?.changedMissing?.length === 0,
+        'force 后按 open 的根做磁盘核验（文件在那个根下找得到），并把根不一致记成 openIssue',
+        (closeForced.openIssues || []).join(' | '),
+      );
+      const sameRoot = await call({ action: 'close', runId: forced.value.runId, force: true, report: JSON.stringify(report) });
+      check(sameRoot.value.ok === true && !(sameRoot.value.openIssues || []).some((x) => mismatch.test(x)), '同一个根下 close 不报根不一致');
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
+
+    const latestClosed = readJsonSafe(join(handoffRoot, 'latest.json'));
+    check(
+      latestClosed?.runId === forced.value.runId &&
+        latestClosed?.status === 'closed' &&
+        latestClosed?.receiptStatus === 'done' &&
+        typeof latestClosed.closedAt === 'string' &&
+        latestClosed.schemaVersion === 1,
+      'close 后 latest.json 带 receiptStatus / closedAt（schemaVersion 不变）',
+      JSON.stringify(latestClosed),
+    );
+
+    const noBuild = await call({ action: 'open', request: '给后端加一个健康检查接口，不用构建' });
+    check(
+      noBuild.value.ok === false && (noBuild.value.conflicts || []).some((c) => /构建/.test(c)),
+      '需求原文禁止构建 → open 被拒',
+      noBuild.value.error || '',
+    );
+    const docsNoShots = await call({ action: 'open', request: '同步技术文档里的接口说明，不要截图' });
+    check(
+      docsNoShots.value.ok === true && !docsNoShots.value.openIssues,
+      '纯文档轮次不触发冲突门禁',
+      docsNoShots.value.error || '',
+    );
+  }
+
+  // ── 16. 显式 mode 的判定依据（4 次真实外协的 brief 4/4 写错的那一句）──────────
+  console.log('\n=== 16. 显式 mode 的判定依据 ===');
+  {
+    const explicit = await callNamed('kirara_start', { request: '同步技术文档里的接口说明', mode: 'full' });
+    const reasons = (explicit.value.reasons || []).join('；');
+    check(/显式 mode=full 覆盖了自动判定/.test(reasons), '显式 full + 文档文本 → 判定依据写「显式覆盖」', reasons);
+    check(!/免构建、免实机验证/.test(reasons), '不再残留「免构建、免实机验证」');
+    const explicitSmall = await callNamed('kirara_start', { request: '同步技术文档里的接口说明', mode: 'small' });
+    check(
+      /显式 mode=small 覆盖了自动判定/.test((explicitSmall.value.reasons || []).join('；')),
+      '显式 small 同理',
+      (explicitSmall.value.reasons || []).join('；'),
+    );
+    const auto = await callNamed('kirara_start', { request: '同步技术文档里的接口说明' });
+    check(
+      /免构建/.test((auto.value.reasons || []).join('；')),
+      'auto + 文档文本仍写「免构建」（现状不变）',
+      (auto.value.reasons || []).join('；'),
+    );
+    const destructive = await callNamed('kirara_start', { request: '同步技术文档，并删除数据库里的旧表' });
+    check(
+      destructive.value.blocked === true && (destructive.value.decisions || []).length >= 1,
+      '纯文档文本里的破坏性操作不会被 early return 吞掉',
+      JSON.stringify((destructive.value.decisions || []).map((d) => d.id)),
+    );
+  }
 } finally {
   // 结束时清掉临时工作区；失败时同样清（错误信息已经打印在上面）。
   try {

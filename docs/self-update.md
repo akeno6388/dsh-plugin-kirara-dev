@@ -13,8 +13,11 @@
 宿主半边（工具、路由、构建/验证流程）同步后立刻生效，**不需要重启**。
 若这次连浏览器半边（`lib/client.js`）一起换了，页面会提示并在 **2 秒后自动刷新一次**，无需手动刷新。
 
-同步只覆盖 `lib/` 与 `locale/`：远端 `package.json` 有变化（新增 `dsh.client`、依赖、exports 这类清单改动）时，
+同步只覆盖 `lib/`、`core/` 与 `locale/`（`lib/update.js` 的 `SYNCED_DIRS`，缺哪个目录就跳过哪个）：
+远端 `package.json` 有变化（新增 `dsh.client`、依赖、exports 这类清单改动）时，
 自更新送不到，详情页会红字提示「需要重装插件并重启 DSH」——不会再静默假装成功。
+同理，`mcp/`、`bin/`、`skills/`、`profiles/` 也不在自更新范围内：这些目录变了要走
+`node scripts/deploy.mjs` 重新部署（`core/` 是 0.5.0 起纳入的；theme 仓没有 `core/` 也不受影响）。
 判定在 `lib/manifest.js`，记录写在产物目录的 `last-apply.json`，`GET /state` 以 `lastApply` 带出。
 
 ## 它是怎么做到「不重启」的
@@ -30,7 +33,8 @@ lib/index.js    引导层（很薄，几乎不变）
                  ├─ 跑自更新状态机（查 GitHub / 下载 / 解包 / 覆盖 / 备份）
                  ├─ 暴露同源路由给浏览器半边
                  └─ 同步成功后：dispose 旧实现 → import('…/impl.js?v=<sha>') → 重新挂载
-lib/impl.js     真正的实现（工具、流程、发布……）
+lib/impl.js     DSH 适配层（11 个工具的 schema / render / execute）
+core/*          业务核心（工具、流程、发布…… 三端共用）
 lib/update.js   自更新内核（查远端 / 下产物 / 解 tar.gz / 状态机 / 回滚）
 lib/client.js   浏览器半边（详情页徽标 / 按钮 / 区段）
 lib/build-info.js 发版印章（随包这一份对应哪个提交）
@@ -43,7 +47,7 @@ lib/build-info.js 发版印章（随包这一份对应哪个提交）
 2. @GET https://codeload.github.com/<repo>/tar.gz/<sha>@ 下载源码包；
 3. 用内置的极简 ustar 解包器解开（**零第三方依赖**，否则 pnpm 会把它装进 profile）；
 4. 校验产物（@package.json@ 的 name 必须是本包、必须含 @lib/impl.js@）；
-5. 把 @lib/@ 与 @locale/@ 覆盖进已安装包目录，覆盖前把旧文件整份备份；
+5. 把 @lib/@、@core/@ 与 @locale/@ 覆盖进已安装包目录，覆盖前把旧文件整份备份；
 6. 引导层 dispose 旧实现并用 @?v=<sha>@ 重新 import 新实现 —— **这一步就是「实时生效」**。
 
 新实现挂载失败时会自动把旧实现装回去（并把错误写进更新日志），不会把插件留在半死状态。
@@ -54,7 +58,7 @@ lib/build-info.js 发版印章（随包这一份对应哪个提交）
 <DSH_HOME>/kirara-plugins/@kirara/dsh-plugin-kirara-dev/
 ├── state.json                 当前/上一个提交、远端检查结果、历史
 ├── releases/<sha>/            下载下来并解开的产物（有 .kirara-release.json 标记，可复用）
-└── backups/<sha>-<时间戳>/     被覆盖前的 lib/ 与 locale/（回滚就是把它拷回去）
+└── backups/<sha>-<时间戳>/     被覆盖前的 lib/、core/ 与 locale/（回滚就是把它拷回去）
 ~~~
 
 包目录里会多一个 @release.json@，记录「现在这份是哪个提交同步来的」；

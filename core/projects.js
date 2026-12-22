@@ -236,6 +236,21 @@ export function iosPlan(ios, repoDir, platform = process.platform) {
   };
 }
 
+/**
+ * 平台感知的构建命令行（brief / prompt 的「构建命令」用）。
+ *
+ * `p.build.cmd` 登记的是 Windows 形态（`gradlew.bat`）；直接拼给外部实现者，
+ * macOS 上会照着跑一条不存在的命令（4 次真实外协的 brief 4/4 都是 `gradlew.bat`）。
+ * gradle 项目在非 Windows 上走 `gradleInvocation`，其余工具链原样返回。
+ */
+export function buildCommandLine(p, args = p.build.args, platform = process.platform) {
+  if (p.build.cmd === 'gradlew.bat') {
+    const inv = gradleInvocation(args, platform);
+    return `${inv.cmd} ${inv.args.join(' ')}`;
+  }
+  return `${p.build.cmd} ${args.join(' ')}`;
+}
+
 export function buildLineFor(p, platform = process.platform) {
   const base = `${p.build.cmd} ${p.build.args.join(' ')}`;
   if (!p.ios) return base;

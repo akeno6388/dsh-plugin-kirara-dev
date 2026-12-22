@@ -184,6 +184,11 @@ export function briefMarkdown(ctx) {
             `- ⚠️ DSH 侧交接前已做过探查（${ctx.forcedExploration.join('、')}）：下文若出现结论性描述，请当作**假设**自行复核`,
           ]
         : []),
+      ...(Array.isArray(ctx.conflicts) && ctx.conflicts.length
+        ? [
+            `- ⚠️ 需求原文与本模板冲突（已 force 放行，**以需求原文为准**）: ${ctx.conflicts.join('；')} —— 因此缺的构建 / 截图要在回执 \`openIssues\` 里写明，不能当 done`,
+          ]
+        : []),
       `- 判定依据: ${reasons.length ? reasons.join('；') : '（无额外信号，按显式 mode 执行）'}`,
       ...(ctx.blocked && decisions.length
         ? [`- ⚠️ 路由阶段检测到需人拍板的点（DSH 侧负责追问，你**不要**自己决定）: ${decisions.map((d) => d.question).join(' / ')}`]

@@ -32,6 +32,12 @@ export function executeSummary(args = {}, opts = {}) {
       );
     }
   }
+  // kirara_handoff(close) 的 openIssues（截图重复 / 回执与复跑不符 / blocked 缺 blockedBy 等）
+  // 直接落进「遗留风险」：收尾时看见的未决问题，不该在写总结时丢掉。
+  const openIssues = (Array.isArray(args.openIssues) ? args.openIssues : [])
+    .map((s) => String(s ?? '').trim())
+    .filter(Boolean)
+    .slice(0, 20);
 
   const lines = [
     `## 开发总结：${args.feature}`,
@@ -63,8 +69,9 @@ export function executeSummary(args = {}, opts = {}) {
         : '- ⚠️ 未记录：新功能 / BUG 修复请先用 kirara_docsync 判断该同步哪几篇 docs/',
     '',
     '### 遗留风险 / 后续',
-    ...(args.risks?.length ? args.risks.map((r) => `- ${r}`) : loopRisk.length ? [] : ['- 无']),
+    ...(args.risks?.length ? args.risks.map((r) => `- ${r}`) : loopRisk.length || openIssues.length ? [] : ['- 无']),
     ...loopRisk.map((r) => `- ⚠️ ${r}`),
+    ...openIssues.map((r) => `- ⚠️ 未决：${r}`),
   ];
 
   return {

@@ -1,6 +1,6 @@
 {
   "name": "@kirara/dsh-plugin-kirara-dev",
-  "version": "0.4.3",
+  "version": "0.5.0",
   "private": true,
   "description": "Kirara 多端项目开发流程编排插件：解读文档 → 提问定路线 → 开发 → 构建验证 → 实机验证清单（UI 走实时视觉环：MCP 截图/点按 + 迭代闭环，再截图复核）→ 文档同步 → 打包发布（版本号 / _v 命名 / SHA256 + README 门禁）→ 总结",
   "type": "module",
@@ -12,7 +12,8 @@
   "scripts": {
     "setup": "node bin/kirara-setup.js",
     "doctor": "node bin/kirara-setup.js --doctor",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "fixtures": "node --test tests/*.test.mjs && node --no-warnings scripts/handoff-test.mjs && node --no-warnings scripts/doc-layer-test.mjs && node --no-warnings scripts/cache-budget.mjs && node scripts/check-kernel-parity.mjs"
   },
   "exports": {
     ".": {

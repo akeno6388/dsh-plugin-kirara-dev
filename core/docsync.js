@@ -3,7 +3,7 @@
  */
 
 import { existsSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import {
   changeBelongsToProject,
   featureTokens,
@@ -94,7 +94,7 @@ export function pickDocTargets(root, keys, feature, changes, maxTargets) {
     if (!p) continue;
     const dir = projectDir(root, p);
     const idx = getProjectDocs(root, p);
-    const changedRel = changes.filter((c) => changeBelongsToProject(c, p)).map((c) => projectRelativeChange(c, p)).filter(Boolean);
+    const changedRel = changes.filter((c) => changeBelongsToProject(c, p, root)).map((c) => projectRelativeChange(c, p, root)).filter(Boolean);
     const setsByRel = new Map(idx.sets.map((s) => [s.rel, s]));
     const per = [];
 
@@ -253,8 +253,9 @@ export function executeDocsync(args = {}, opts = {}) {
   for (const c of changes) {
     const norm = c.replace(/\\/g, '/').toLowerCase();
     for (const p of PROJECTS) {
-      const dir = p.dir.toLowerCase();
-      if (norm.startsWith(`${dir}/`) || norm.includes(`/${dir}/`)) keys.add(p.key);
+      // 声明目录名 + 磁盘上的真实目录名（repos 覆盖 / 大小写差异都算数）
+      const dirs = [p.dir.toLowerCase(), basename(projectDir(base, p)).toLowerCase()];
+      if (dirs.some((dir) => norm.startsWith(`${dir}/`) || norm.includes(`/${dir}/`))) keys.add(p.key);
     }
   }
   if (keys.size === 0) {
@@ -313,8 +314,8 @@ export function executeDocsync(args = {}, opts = {}) {
         };
       }
       const changedRel = changes
-        .filter((c) => changeBelongsToProject(c, p))
-        .map((c) => projectRelativeChange(c, p))
+        .filter((c) => changeBelongsToProject(c, p, base))
+        .map((c) => projectRelativeChange(c, p, base))
         .filter(Boolean);
       const plan = planChapterEdit(file, tokens, changedRel, feature, kind);
       return {

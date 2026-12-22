@@ -221,27 +221,53 @@ export function probeKiraraRoot(startPath, platform = process.platform) {
 
 /**
  * 5-level workspace root discovery shared by DSH and MCP:
- *   1. Explicit `workspaceRoot` option or `KIRARA_WORKSPACE_ROOT` env
+ *   1. Explicit `workspaceRoot` option or `KIRARA_WORKSPACE_ROOT` env（必须自带标记，见下）
  *   2. `DSH_WORKSPACE` env or MCP client `mcpRoots` (only if directory or ancestors hit `.kirara-workspace.json` / Kirara repos)
  *   3. Walk up from `cwd`: lock on `.kirara-workspace.json` or Kirara repos (incl. single-repo parent)
  *   4. Per-user pointer `~/.kirara-dev/config.json` (`workspaceRoot`, verified existing directory)
  *   5. Final fallback to `resolve(cwd)`
+ *
+ * 2026-12-22：第 1 级不再「给什么用什么」。显式根必须**自己**带标记
+ * （`.kirara-workspace.json` / 至少一个已知子仓库 / 自己就是某个仓库），否则跳过继续往下找，
+ * 并把被跳过的显式根记进 `rejected`（写操作据此拒绝，避免把交接单写进「不是配置的那个根」）。
+ * 起因是 4 次真实外协的 brief：open 时解析到 `/Users/cyberneko/works`（没有任何仓库），
+ * close 时磁盘核验却是在真正的根下做的 —— 同一张单子两套根，而此前没有任何一层会说不。
  */
-export function resolveWorkspaceRoot(options = {}) {
+export function resolveWorkspaceRootDetailed(options = {}) {
   const env = options.env || process.env;
   const platform = options.platform || process.platform;
   const pathMod = platform === 'win32' ? win32 : { resolve, dirname };
+  const warnings = [];
+  const rejected = [];
+
+  const rejectUnmarked = (raw, label) => {
+    const resolved = pathMod.resolve(raw);
+    if (hasKiraraWorkspaceMarker(resolved)) return resolved;
+    warnings.push(
+      `${label} 指向的 ${resolved} 下没有 ${WORKSPACE_CONFIG_FILE}，也没有任何已知子仓库（${KNOWN_REPOS.join(' / ')}）；` +
+        '已跳过它继续往下找。要让它生效，在该目录放一份 .kirara-workspace.json' +
+        '（node bin/kirara-setup.js --write-workspace-config）。',
+    );
+    rejected.push({ label, path: resolved });
+    return '';
+  };
 
   const fromOption = String(options.workspaceRoot || '').trim();
-  if (fromOption) return pathMod.resolve(fromOption);
+  if (fromOption) {
+    const resolved = rejectUnmarked(fromOption, '显式 workspaceRoot');
+    if (resolved) return { root: resolved, source: 'option', warnings, rejected };
+  }
 
   const fromKiraraEnv = String(env.KIRARA_WORKSPACE_ROOT || '').trim();
-  if (fromKiraraEnv) return pathMod.resolve(fromKiraraEnv);
+  if (fromKiraraEnv) {
+    const resolved = rejectUnmarked(fromKiraraEnv, 'KIRARA_WORKSPACE_ROOT');
+    if (resolved) return { root: resolved, source: 'kirara-env', warnings, rejected };
+  }
 
   const fromDshEnv = String(env.DSH_WORKSPACE || '').trim();
   if (fromDshEnv) {
     const probed = probeKiraraRoot(fromDshEnv, platform);
-    if (probed) return probed;
+    if (probed) return { root: probed, source: 'dsh-env', warnings, rejected };
   }
 
   if (Array.isArray(options.mcpRoots) && options.mcpRoots.length > 0) {
@@ -249,22 +275,35 @@ export function resolveWorkspaceRoot(options = {}) {
       const candidate = fileUriToPath(typeof r === 'string' ? r : r?.uri, platform);
       if (!candidate) continue;
       const probed = probeKiraraRoot(candidate, platform);
-      if (probed) return probed;
+      if (probed) return { root: probed, source: 'mcp-roots', warnings, rejected };
     }
   }
 
   const startDir = pathMod.resolve(String(options.cwd || process.cwd()));
   const cwdProbed = probeKiraraRoot(startDir, platform);
-  if (cwdProbed) return cwdProbed;
+  if (cwdProbed) return { root: cwdProbed, source: 'cwd', warnings, rejected };
 
   const userCfg = readUserWorkspaceConfig(options);
   const fromUserCfg = String(userCfg?.workspaceRoot || '').trim();
   if (fromUserCfg) {
-    const resolvedCfg = pathMod.resolve(fromUserCfg);
-    if (isDir(resolvedCfg)) return resolvedCfg;
+    const resolvedCfg = rejectUnmarked(fromUserCfg, `${USER_CONFIG_DIR}/${USER_CONFIG_FILE}`);
+    if (resolvedCfg) return { root: resolvedCfg, source: 'user-config', warnings, rejected };
   }
 
-  return startDir;
+  return { root: startDir, source: 'fallback-cwd', warnings, rejected };
+}
+
+const warnedWorkspaceMessages = new Set();
+
+/** 同 `resolveWorkspaceRootDetailed`，只取根；warning 打到 stderr（每条只说一次）。 */
+export function resolveWorkspaceRoot(options = {}) {
+  const detailed = resolveWorkspaceRootDetailed(options);
+  for (const w of detailed.warnings) {
+    if (warnedWorkspaceMessages.has(w)) continue;
+    warnedWorkspaceMessages.add(w);
+    console.error(`[kirara-dev] ${w}`);
+  }
+  return detailed.root;
 }
 
 /**

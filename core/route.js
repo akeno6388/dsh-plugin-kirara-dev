@@ -55,6 +55,50 @@ export function isDocsOnlyText(s) {
   return DOC_TARGET.test(s) && (DOC_ACTION.test(s) || structure) && (!DOC_CODE_OBJECT.test(s) || structure);
 }
 
+/**
+ * 阻塞性决策（破坏性 / 数据库结构变更）。
+ *
+ * 必须在 docs-only 早退**之前**跑：2026-12-22 修的正是「早退把它们一起吞掉」——
+ * 「删除旧的文档章节并同步 README」这类请求当时既不 blocked 也不带任何 decision，
+ * brief 里只写一句「免构建、免实机验证」。
+ */
+function collectBlocking(s) {
+  const reasons = [];
+  const decisions = [];
+  if (DESTRUCTIVE_SIGNALS.test(s)) {
+    reasons.push('命中破坏性/不可逆操作关键词');
+    decisions.push({
+      id: 'scope',
+      blocking: true,
+      question:
+        `该请求「${s.slice(0, 60)}」命中破坏性/不可逆操作。推进前请补齐两点：` +
+        '① 具体改动对象与范围（哪个文件/类/接口/表，改成什么）；② 是否接受不可逆。',
+      options: ['补充上述细节后确认', '只做最小改动', '只出方案不改代码'],
+      recommend: '补充上述细节后确认',
+    });
+  }
+  const dbChange = DB_ACTION.test(s) && DB_OBJECT.test(s);
+  if (dbChange) {
+    reasons.push('命中数据库结构变更（变更动作 + 数据对象同时出现）');
+    decisions.push({
+      id: 'schema',
+      blocking: true,
+      question:
+        '涉及数据库结构变更。已核实（1.8.6 起）：启动自动迁移已移除（不再调用 MigrateAsync），' +
+        '生产库 __EFMigrationsHistory 已删除；生效路径只有手动幂等 SQL —— ' +
+        'docs/sql/init.sql（新库）+ 根目录 upgrade_vN_*.sql（旧库），Infrastructure/Migrations/ 仅作历史参考。' +
+        '请补齐：① 改哪张表、哪些列（列名/类型/可空/默认值）？ ② init.sql 与 upgrade_vN_*.sql 是否都要同步更新？',
+      options: [
+        '确认：init.sql + upgrade_vN_*.sql 两份都改（新库/旧库都覆盖）',
+        '只要 upgrade_vN_*.sql（生产库已存在）',
+        '暂不改表结构',
+      ],
+      recommend: '确认：init.sql + upgrade_vN_*.sql 两份都改（新库/旧库都覆盖）',
+    });
+  }
+  return { reasons, decisions, dbChange };
+}
+
 export function routeRequest(text, opts = {}) {
   const small = opts.small === true;
   const s = String(text || '');
@@ -79,6 +123,8 @@ export function routeRequest(text, opts = {}) {
 
   const reasons = [];
   const decisions = [];
+  const blocking = collectBlocking(s);
+  if (blocking.dbChange) keys.add('api');
 
   const uiByHints = UI_HINTS.test(s);
   const uiBySignals = interactionKeys.size > 0;
@@ -95,12 +141,14 @@ export function routeRequest(text, opts = {}) {
     const docKeys = signalMatched ? [...keys] : PROJECTS.map((p) => p.key);
     return {
       keys: docKeys,
-      decisions: [],
+      decisions: blocking.decisions,
       deviceRequired: false,
-      reasons: docReasons,
+      reasons: [docReasons[0], ...blocking.reasons],
       uiChange,
       iosFocus: IOS_SIGNALS.test(s),
       docsOnly: true,
+      /** 文本命中的（不是 mode=docs 显式声明的）—— 显式 mode 覆盖时要靠它改写判定依据。 */
+      docsOnlyByText: opts.docs !== true,
       handoffIntent: HANDOFF_SIGNALS.test(s),
     };
   }
@@ -115,39 +163,8 @@ export function routeRequest(text, opts = {}) {
     );
   }
 
-  if (DESTRUCTIVE_SIGNALS.test(s)) {
-    reasons.push('命中破坏性/不可逆操作关键词');
-    decisions.push({
-      id: 'scope',
-      blocking: true,
-      question:
-        `该请求「${s.slice(0, 60)}」命中破坏性/不可逆操作。推进前请补齐两点：` +
-        '① 具体改动对象与范围（哪个文件/类/接口/表，改成什么）；② 是否接受不可逆。',
-      options: ['补充上述细节后确认', '只做最小改动', '只出方案不改代码'],
-      recommend: '补充上述细节后确认',
-    });
-  }
-
-  const dbChange = DB_ACTION.test(s) && DB_OBJECT.test(s);
-  if (dbChange) keys.add('api');
-  if (dbChange) {
-    reasons.push('命中数据库结构变更（变更动作 + 数据对象同时出现）');
-    decisions.push({
-      id: 'schema',
-      blocking: true,
-      question:
-        '涉及数据库结构变更。已核实（1.8.6 起）：启动自动迁移已移除（不再调用 MigrateAsync），' +
-        '生产库 __EFMigrationsHistory 已删除；生效路径只有手动幂等 SQL —— ' +
-        'docs/sql/init.sql（新库）+ 根目录 upgrade_vN_*.sql（旧库），Infrastructure/Migrations/ 仅作历史参考。' +
-        '请补齐：① 改哪张表、哪些列（列名/类型/可空/默认值）？ ② init.sql 与 upgrade_vN_*.sql 是否都要同步更新？',
-      options: [
-        '确认：init.sql + upgrade_vN_*.sql 两份都改（新库/旧库都覆盖）',
-        '只要 upgrade_vN_*.sql（生产库已存在）',
-        '暂不改表结构',
-      ],
-      recommend: '确认：init.sql + upgrade_vN_*.sql 两份都改（新库/旧库都覆盖）',
-    });
-  }
+  reasons.push(...blocking.reasons);
+  decisions.push(...blocking.decisions);
 
   const deviceRequired = uiChange || keys.has('media');
   const iosFocus = keys.has('media') && IOS_SIGNALS.test(s);
@@ -218,6 +235,15 @@ export function resolveRoute(request, modeArg) {
           : '自动判定：无阻塞项、未命中界面/交互信号，按 small 处理（构建成功即完成）。' +
             '⚠️ 自动判定可能漏判：若本次改动实际有用户可见效果，显式传 mode=full 覆盖。'
     : `显式指定 mode=${mode}（${docsOnly ? '纯文档变更，免构建' : small ? '构建成功即完成' : '需实机验证'}）。`;
+  // 显式 mode 覆盖了「文本命中纯文档」的自动判定时，判定依据不能再写「免构建、免实机验证」：
+  // 4 次真实外协的 brief 4/4 出现 mode=full / small 却写免构建的矛盾，外部实现者照着做就错了。
+  const overriddenDocs = !wantAuto && !docsOnly && final.docsOnly === true && final.docsOnlyByText === true;
+  const reasons = overriddenDocs
+    ? [
+        `显式 mode=${mode} 覆盖了自动判定（请求文本命中纯文档信号，但本轮按 ${mode} 执行）`,
+        ...final.reasons.filter((r) => !r.includes('免构建、免实机验证')),
+      ]
+    : final.reasons;
   return {
     wantAuto,
     mode,
@@ -227,7 +253,7 @@ export function resolveRoute(request, modeArg) {
     blocked,
     keys,
     decisions: final.decisions,
-    reasons: final.reasons,
+    reasons,
     uiChange: final.uiChange,
     iosFocus,
     deviceRequired: final.deviceRequired,
@@ -267,7 +293,10 @@ export function executeStart(args = {}, opts = {}) {
     const decisions = route.decisions;
     const smallButNeedsDevice = smallRoute && route.deviceRequired;
     const handoffRequested = args.handoff === true || route.handoffIntent === true;
-    const handoffRoute = !fromAntigravity && handoffRequested;
+    const handoffRoute = !fromAntigravity && !route.docsOnly && handoffRequested;
+    // 布窗：与 detail='full' 同口径。少了这一句，detail='route' 走外协时窗口永远不会 armed
+    // （2026-12-01 重构把布窗从 impl.js 挪成 onArmWindow 回调却没接上，detail='full' 也一样漏）。
+    if (handoffRoute && typeof opts.onArmWindow === 'function') opts.onArmWindow();
 
     const handoffPlan = [
       '需求拆分：把需求原文拆成可验收子项（每条「要什么 + 怎么算对」；禁止写文件路径、行号、根因、数值参数表）',
@@ -426,6 +455,8 @@ export function executeStart(args = {}, opts = {}) {
   const uiLoop = uiChange && keys.includes('media');
   const handoffRequested = !docsOnly && (args.handoff === true || handoffIntent === true);
   const handoff = !fromAntigravity && handoffRequested;
+  // 布窗（硬门禁的入口）：只有真的走外协分支才 armed；open 成功时由 handoff.js 清窗。
+  if (handoff && typeof opts.onArmWindow === 'function') opts.onArmWindow();
   const finalReasons =
     fromAntigravity && handoffRequested
       ? [...reasons, '检测到 KIRARA_CALLER=antigravity（无头委派调用），已强制禁用 handoff 外协分支以防止循环委派']

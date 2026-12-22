@@ -11,7 +11,7 @@
     --bg:#0a1018; --bg2:#0d1520; --card:#121c2a; --card2:#16223300;
     --line:#243247; --text:#e7eef8; --muted:#8ea3bd; --dim:#4a5a70;
     --accent:#7dd3fc;
-    --c1:#818cf8; --c2:#38bdf8; --c3:#34d399; --c4:#fbbf24; --c5:#94a3b8;
+    --c1:#818cf8; --c2:#38bdf8; --c3:#34d399; --c4:#fbbf24; --c5:#94a3b8; --c6:#f472b6;
   }
   *{box-sizing:border-box}
   html,body{height:100%;margin:0}
@@ -146,7 +146,7 @@
     <div class="brand">
       <b>Kirara 开发工作流</b>
       <span>dsh-plugin-kirara-dev</span>
-      <i>v0.4.3 · 3433a8f</i>
+      <i>v0.5.0</i>
     </div>
 
     <nav class="chips" id="chips"></nav>
@@ -171,6 +171,7 @@
       <span><i style="background:var(--c3)"></i>看见·验收</span>
       <span><i style="background:var(--c4)"></i>归档·交付</span>
       <span><i style="background:var(--c5)"></i>底座·约束</span>
+      <span><i style="background:var(--c6)"></i>A/C 面·多端接入</span>
     </div>
     <aside id="inspector">
       <button id="close">✕</button>
@@ -185,11 +186,11 @@
 
 <script>
 /* ────────────────────────────────────────────────────────────
-   数据：一条主链 + 五条分支。t=标题 s=人话 k=对应工具 d=细节
+   数据：一条主链 + 六条分支。t=标题 s=人话 k=对应工具 d=细节
    ──────────────────────────────────────────────────────────── */
 const DATA = {
   id:'root', t:'Kirara 开发工作流', s:'一句话需求 → 能发出去的产物',
-  d:'把 Kirara 三端（Studio 桌面 / API 后端 / Media 双端）的开发流程，做成模型可以直接调用的 11 个工具。核心不是“让模型更会写代码”，而是把那些每次都要重新交代、又极容易忘的事实固化成检查点。',
+  d:'把 Kirara 三端（Studio 桌面 / API 后端 / Media 双端）的开发流程，做成模型可以直接调用的 11 个工具。核心不是“让模型更会写代码”，而是把那些每次都要重新交代、又极容易忘的事实固化成检查点。同一套核心（core/）还经 MCP server（10 个工具）、setup CLI 与 skills 暴露给 Antigravity / Claude Code。',
   c:[
     { id:'a', t:'① 认知 · 定路线', s:'先别写码，先问清楚这轮是什么', col:'var(--c1)', c:[
       { id:'a1', t:'kirara_start 一句话启动', s:'入口：给一句需求，换一条路线', k:'kirara_start',
@@ -203,7 +204,23 @@ const DATA = {
               { id:'a1a3', t:'full：必须真机验收', s:'界面/交互 · 删除/表结构 · 命中 media', d:'三类信号：① 用户可见的界面与交互（界面/布局/配色/动画，评论/回复/@/通知/点赞）；② 破坏性改动（删除、下线、重构、数据库结构变更）；③ 只要请求命中 media 端就算——哪怕只是 Android 逻辑重构（代码如此，README 没写）。命中了哪条会写在 reasons 里，误判时能直接看出是规则的问题。' }
             ]},
           { id:'a1b', t:'decisions：要你拍板', s:'有决策就不许先动手', d:'返回 blocked=true 时，必须先 ask_user_question，把“哪一端、什么范围、要不要兼容旧数据”这类问题问清楚，再写第一行代码。' },
-          { id:'a1c', t:'返回四件事', s:'涉及端 · 先读文档 · 构建命令 · 编号步骤', d:'步骤是编号的，后面每一步工具调用都能对回这条路线；需要读的文档按端最多 4 篇，且只给该读的，不给整个目录。' }
+          { id:'a1c', t:'返回四件事', s:'涉及端 · 先读文档 · 构建命令 · 编号步骤', d:'步骤是编号的，后面每一步工具调用都能对回这条路线；需要读的文档按端最多 4 篇，且只给该读的，不给整个目录。' },
+          { id:'a1d', t:'外协分岔：交给外部强模型', s:'DSH 出题，外部做题，DSH 收卷', k:'kirara_handoff',
+            d:'需求里命中「外协 / 交给外部 / 输出提示词」或显式 handoff:true 时，kirara_start 只回外协路线：需求拆分 → 知识库前置 → open → STOP。定位、改码、构建、视觉环整段交给外部模型（Claude Code / Cursor / 带 MCP 的 IDE 助手），收尾再回到 DSH。它不是“开发途中转交”，而是一条独立装配线。',
+            c:[
+              { id:'a1d1', t:'交接窗口（硬门禁）', s:'拆分之后、open 之前，不许探查',
+                d:'start(handoff) 布窗，之后每次工具结果都经 ctx.on(\'tools/result\') 记账；open 时账本里有读源码 / shell / 构建 / 设备取证 / 委派就拒绝并点名，force:true 才放行且越界事实写进 brief 第 1 节。账本落盘在 .kirara-dev/handoff/window.json（按 agent 分桶，6 小时 TTL），热更新或重启不会让它静默失效。' },
+              { id:'a1d2', t:'open：brief 九节 + prompt.md', s:'只给「要什么 + 怎么算对」',
+                d:'九节是契约，不是排版：任务卡、边界、涉及端、必读事实、文档线索、片段、验收、MCP、回执。brief.md 给人读，brief.json 是同一内容的机器可读版。prompt.md 默认给路径（同一台机器的 Claude Code / Cursor 读得到）；外部模型读不到本地文件时用 inline:true 或 executor:chat 把 brief 正文嵌进返回值。brief 里的仓库目录与构建命令按本机平台给（macOS 上不再出现 gradlew.bat）。' },
+              { id:'a1d3', t:'open 前的冲突门禁', s:'原文禁止截图 / 构建时先拦下',
+                d:'需求原文写了「不要截图 / 不做视觉 / 不用构建」，而本轮 brief 第 3、7 节要求真跑构建与视觉环时，open 直接拒绝——这是 12-08 那轮外协的教训：原文禁止截图、模板要求视觉环，没人拦，结果两条需求实际没做出来。force:true 才放行，冲突写进 brief 第 1 节与 openIssues。' },
+              { id:'a1d4', t:'外部实现者：做 ②③ 段', s:'定位 → 改码 → 构建 → MCP 视觉环',
+                d:'截图落在 <workspace>/.kirara-dev/handoff/<runId>/shots/。散在系统临时目录里的图 close 看不见，于是“改了界面但没人看过”又会退回口头承诺。' },
+              { id:'a1d5', t:'close：回执校验', s:'缺字段 / 越界路径直接退回，不落盘',
+                d:'缺 status / summary / changed、坏 JSON、路径穿越、截图越界一律拒收，且拒收时不写 report.json——猜出来的回执比没有更糟。0.5.0 起再把三类事实记成 openIssue（不阻塞 close）：截图逐字节重复、回执写 build=skipped 而 DSH 复跑通过、status=blocked 却没写 blockedBy。' },
+              { id:'a1d6', t:'合流到 ④ 归档', s:'close 的 changed[] → docsync',
+                d:'谁改的代码不影响文档要不要同步：外协轮次里 close 回出的 changed[] 就是 kirara_docsync 的输入，文档落笔与发版仍归 DSH 侧。open 还会把工作区根写进 meta.json，pickup / submit / close 在另一个根下会被拒绝。' }
+            ]},
         ]},
       { id:'a2', t:'kirara_profile 项目画像', s:'几百 KB 技术文档的替身', k:'kirara_profile',
         d:'三端的技术栈、仓库目录、构建/运行命令、产物路径、硬约束都在这里。技术文档单篇最大 258 KB，整篇读会把上下文挤爆；画像是一张能随手放进口袋的卡片。',
@@ -221,14 +238,6 @@ const DATA = {
     ]},
 
     { id:'b', t:'② 改码 · 构建', s:'真编译，不是“看起来能过”', col:'var(--c2)', c:[
-      { id:'b0', t:'交接给外部强模型', s:'改码 + 构建 + 截图整段外包', k:'kirara_handoff',
-        d:'kirara_handoff 把“改代码 + 构建 + 截屏”这一段交给更强的模型（Claude Code / Cursor / 带 MCP 的 IDE 助手），DSH 只留判断与验收。open 产出 brief（九节任务卡）与可粘贴的 prompt.md；外部模型把证据写进 shots/、按节填回执；close 校验回执，缺字段或路径越界就直接退回，不写 report.json。',
-        c:[
-          { id:'b0a', t:'brief 九节', s:'任务卡 / 边界 / 涉及端 / 必读事实 …', d:'任务卡、边界、涉及端、必读事实、文档线索、片段、验收、MCP、回执——九节是契约，不是排版：外部模型按节干活，缺一节 close 就不收。brief.md 给人读，brief.json 是同一内容的机器可读版。' },
-          { id:'b0b', t:'prompt.md', s:'可粘贴；给路径，或内联全文', d:'默认输出一段可直接粘贴的话并给出 brief 路径——同机的 Claude Code / Cursor 读得到。换成网页版模型或换机器就读不到了，这时用 inline:true 让 prompt 自带 brief 正文；批次 2 引入的 executor:file|chat 就是把这个判断做成自动切换（file 给路径、chat 自动内联）。' },
-          { id:'b0c', t:'shots/ 共享证据', s:'截图写这里，DSH 才判得了闭环', d:'截图落在 <workspace>/.kirara-dev/handoff/<runId>/shots/。散在系统临时目录里的图 close 看不见，于是“改了界面但没人看过”又会退回口头承诺。' },
-          { id:'b0d', t:'report 回执校验', s:'缺字段 / 越界路径直接退回，不落盘', d:'close 按九节逐项校验：缺字段、坏 JSON、路径穿越、文档路径越界一律拒收，且拒收时不写 report.json——猜出来的回执比没有更糟。文档落笔与发版仍归 DSH 侧（docsync / release 门禁）。' }
-        ]},
       { id:'b1', t:'写代码', s:'工具不代写，模型自己改', d:'插件没有任何生成代码的能力，也不该有：它负责“知道该改哪、改完怎么验”，落笔是模型的事。' },
       { id:'b2', t:'kirara_build 跑真构建', s:'退出码 + 错误行 + 日志尾部', k:'kirara_build',
         d:'在 DSH 宿主进程里执行，因此不受 PowerShell 沙箱的 stdio 限制，也不占用工具调用超时。默认单次最长等 20 分钟——够 Gradle 冷启动。',
@@ -293,15 +302,28 @@ const DATA = {
       { id:'e2', t:'前缀缓存契约', s:'工具描述一个字节都不能飘', d:'工具名/description/parameters 是随进程启动固定的字面量，不含时间戳、文件状态、探测结果。一旦装配出的工具集合变了，DSH 会开新 request series 并原地改写 system 节点，整段前缀缓存作废。' },
       { id:'e3', t:'输出预算', s:'超了要明说截断', d:'每次返回值都有硬预算（如 docs 4000 / build 5000 / 叙述 2400 字符）。实测一次 compaction 能让 67 万 token 的缓存掉到 8.5 千——所以宁可截断并说明，也不放任。' },
       { id:'e4', t:'无副作用', s:'不调模型、不写业务代码、卸载即摘除', d:'视觉复核只产出“怎么调”的协议，真正的图像请求由模型发起；托管注册的 MCP 服务器随插件卸载一起摘掉，不在 profile 里留孤儿。' },
-      { id:'e5', t:'自更新', s:'详情页一键同步 GitHub + 热重载', d:'引导层把实现挂成子 fiber：同步成功后 dispose 旧实现、用 ?v=<sha> 重新 import 新实现，不重启 DSH。同步只覆盖 lib/ 与 locale/；package.json 变了会明说“需要重装”。' },
-      { id:'e6', t:'夹具与不变量', s:'selftest / host-dispatch / deploy --check', d:'假 ctx.tools 只能证明业务逻辑，真宿主派发才能证明“返回值宿主收得下”。deploy --check 断言 profile 副本与源码逐字节一致——file: 安装是拷贝，pnpm 的“Already up to date”会骗人。' }
+      { id:'e5', t:'自更新', s:'详情页一键同步 GitHub + 热重载', d:'引导层把实现挂成子 fiber：同步成功后 dispose 旧实现、用 ?v=<sha> 重新 import 新实现，不重启 DSH。同步只覆盖 lib/、core/ 与 locale/；package.json 变了会明说“需要重装”，mcp/、bin/、skills/、profiles/ 变了要重新部署。' },
+      { id:'e6', t:'夹具与不变量', s:'npm test / npm run fixtures / host-dispatch / deploy --check', d:'假 ctx.tools 只能证明业务逻辑，真宿主派发才能证明“返回值宿主收得下”。npm run fixtures 串起全部无宿主依赖的夹具（单测、交接、分章文档层、缓存预算、内核一致性）；contract-test 依赖宿主已移除的 TOOL_RUNTIME_SCHEDULER，是已知红。deploy --check 断言 profile 副本与源码逐字节一致——file: 安装是拷贝，pnpm 的“Already up to date”会骗人。' },
+      { id:'e7', t:'工作区根只有一个', s:'显式根必须自带标记', d:'解析顺序：显式 workspaceRoot / KIRARA_WORKSPACE_ROOT → DSH_WORKSPACE → cwd 向上 → ~/.kirara-dev/config.json → cwd。0.5.0 起前两级与用户配置里的根必须自带标记（.kirara-workspace.json 或至少一个子仓库），否则跳过并拒绝写操作——4 次真实外协的 brief 写的根和 close 核验的根不是同一个。' }
+    ]},
+
+    { id:'f', t:'⑥ A/C 面 · 多端接入', s:'同一套核心，别的入口', col:'var(--c6)', c:[
+      { id:'f1', t:'MCP server（C1 直调）', s:'Antigravity / Claude Code 直接调', k:'kirara-mcp',
+        d:'mcp/server.js：零依赖 stdio MCP server，10 个工具——profile / docs / start / build / docsync / release_notes / handoff 的 pickup / submit_receipt / status / delegate。不暴露 kirara_release（发布留在 DSH 侧）。' },
+      { id:'f2', t:'无头委派（C2）', s:'只读审查 / 批量文档同步交给无头 DSH', k:'kirara_delegate_dsh',
+        d:'core/delegate.js + profiles/headless-{ro,docs}.patch.yml：任务经 stdin 喂给本地无头 DSH。headless-ro 做只读审查，headless-docs 做文档同步。' },
+      { id:'f3', t:'setup / doctor', s:'装 MCP、配 skills、体检', k:'kirara-setup',
+        d:'bin/kirara-setup.js：写 Antigravity 的 mcp_config.json、装 skills、写 ~/.kirara-dev/config.json 与 .kirara-workspace.json。--doctor 跑 6 项检查，含“配置的 workspaceRoot 是否自带标记”与一次真实的 MCP stdio 握手。' },
+      { id:'f4', t:'Skills', s:'kirara-pickup / kirara-dsh', d:'Antigravity 侧接单 + 回执（方案 A）、发起无头委派（方案 C2）。' },
+      { id:'f5', t:'core/ 三端共用', s:'19 个模块，零 DSH 依赖', d:'lib/impl.js 只是 DSH 适配层（schema / render / execute）。工具名本阶段仍叫 kirara_*；下一步是把项目事实搬进 devloop.yml（声明层），让第 4 个仓库只写 YAML 就能接入。' },
+      { id:'f6', t:'已知边界', s:'本轮没做的', d:'MCP server 没有并发锁 / 取消 / schema 强校验；setup CLI 遇到损坏的配置会直接重写；委派输出没有硬上限。DSH 侧都有对应约束，MCP 侧目前靠调用方自觉。' }
     ]}
   ]
 };
 
 /* ── 步骤条 ───────────────────────────── */
 const STEPS = [
-  ['①','启动','a1'], ['②','读文档','a3'], ['③','交接','b0'], ['④','构建','b2'], ['⑤','视觉环','c1'],
+  ['①','启动','a1'], ['②','读文档','a3'], ['③','外协分岔','a1d'], ['④','构建','b2'], ['⑤','视觉环','c1'],
   ['⑥','验收','c2'], ['⑦','文档同步','d1'], ['⑧','发布素材','d2'], ['⑨','发布','d3'], ['⑩','收尾','d4']
 ];
 

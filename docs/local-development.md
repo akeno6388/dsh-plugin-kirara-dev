@@ -148,8 +148,10 @@ node scripts\host-dispatch.mjs --host <宿主 node_modules>   # 4) 真宿主派�
 | `contract-test.mjs` | **真实调度链路**：真 `cordis.Context` + 真 `ToolRuntime`，逐个 `prepare()`。⚠️ **本机宿主上已整段失效** —— 它查的 `TOOL_RUNTIME_SCHEDULER` 从 0.2.2-rc.1 起不再导出，见 [事故六](troubleshooting.md) | ✓ 全真（但取执行器的方式过期） |
 | `host-dispatch.mjs` | **真宿主派发**（顶 `contract-test` 的位置）：真 `Context` + `ToolsService` + `@deepseek-ai/dsh-tool-executor-native`，把 11 个工具挨个派发，含 iOS 分支（`target=ios` 的 `macCommands`、media 的 iOS 验证清单、`profile` 的 `ios` 块）与分章文档的 `map` / `section` / 章节插入计划分支，`kirara_start` 的 `detail=full` / `detail=route` 两条返回形状，`kirara_handoff` 的 open / close 两条路（`handoffDir` 指到临时目录，不写真实工作区），以及 `kirara_ui` 的 plan/status/review 三个分支 | ✓ 全真（**现行** API） |
 | `doc-layer-test.mjs` | **分章文档层**：临时工作区造「单卷 99」与「多卷 99」两种形态，断言发现规则、map/search/section、frontmatter.files 选章、既有/新增小节、BUG 修复不新开小节、历史编号 +1、00 索引提示、结构审计 | ✗ 假 `ctx.tools` |
-| `handoff-test.mjs` | **外部交接**：临时工作区造一个「够真」的 `Kirara_Media`，断言 brief 九节齐全且都有正文、含构建命令与 `SAFETY_RULES`、`inline` 两条返回预算、回执的两种形态（裸 JSON / ```json 围栏）、缺必填项拒收且不写 `report.json`、缺失截图点名、`runId` 路径穿越被拒、连续 `open` 不覆盖 | ✗ 假 `ctx.tools` |
+| `handoff-test.mjs` | **外部交接**：临时工作区造一个「够真」的 `Kirara_Media`，断言 brief 九节齐全且都有正文、含**本机平台**的构建命令与 `SAFETY_RULES`、`inline` 两条返回预算、回执的两种形态（裸 JSON / ```json 围栏）、缺必填项拒收且不写 `report.json`、缺失截图点名、`runId` 路径穿越被拒、连续 `open` 不覆盖；0.5.0 起再加：三道门禁（交接窗口 / 需求原文冲突 / 工作区根不一致）、截图逐字节重复、`build=skipped` 却复跑通过、`blocked` 缺 `blockedBy`、`latest.json` 增补字段、显式 mode 的判定依据 | ✗ 假 `ctx.tools` |
 | `cache-budget.mjs` | **前缀缓存预算**：工具目录逐字节稳定 + 描述无易变内容 + 每个工具的返回值不超预算 + `kirara_ui` 的环语义（采纳截图编号、未修项不算闭环、零截图不算闭环） | ✗ 假 `ctx.tools`（含一次假 `gradlew` / `gradlew.bat` 真派发） |
+| `tests/*.test.mjs`（`npm test`） | **单测**：交接窗口硬门禁（布窗 / 越界拒绝 / `force` / 多 agent 隔离 / 落盘 / TTL）、方案 A 状态机、MCP server 与无头委派、工作区根解析与平台矩阵、setup CLI（含 `--doctor`） | ✗ 假 `ctx` / 沙箱 |
+| `npm run fixtures` | 串起全部**无宿主依赖**的夹具：`npm test` + `handoff-test` + `doc-layer-test` + `cache-budget` + `check-kernel-parity` | ✗ |
 | `contract-test.mjs` 的 §6.5 | **可选键边界**：`artifact` / `screenshotReview` / `needScreenshots` 三类条件展开键，以及 `mode=docs` 的短路分支 | ✓ 全真 |
 | `contract-test.mjs` 的 §6.7 | **发布链路端到端**：临时仓库 + 假发布脚本，但真找产物、真改名、真搬目录、真算 SHA256、真写 `.sha256`；以及 README 门禁的拦下 / `force` 放行 / 提交后自动放行三段行为 | ✓ 全真 |
 
@@ -162,6 +164,8 @@ node scripts\host-dispatch.mjs --host <宿主 node_modules>   # 真宿主派发�
 node scripts\mount-check.mjs     # 挂载路径检查（内部会串 contract-test.mjs）
 node scripts\contract-test.mjs   # 真实契约测试（本机宿主上已失效，见事故六）
 node scripts\cache-budget.mjs    # 前缀缓存预算回归（改 description / 输出预算后必跑）
+npm test                      # 单测（交接窗口 / 方案 A / MCP / 工作区根 / setup CLI）
+npm run fixtures              # 上面这些无宿主依赖的夹具一次跑完（含内核一致性）
 ```
 
 ### 为什么要有 `cache-budget.mjs`
@@ -176,7 +180,7 @@ node scripts\cache-budget.mjs    # 前缀缓存预算回归（改 description / 
 
 | 常量 | 值 | 实测 | 说明 |
 | --- | --- | --- | --- |
-| `toolSchemaBytes` | 12000 | 11955（11 个工具） | 8 个工具时 6496；`kirara_release` + `kirara_release_notes` 带来 +2565；media 双端 +402；2026-11 分章文档层 +903；同月实时视觉环 `kirara_ui` +1397；交接那一轮 −620（删 `kirara_route`）+133（`kirara_start` 的 `detail`）+889（`kirara_handoff`）。**只剩 45 字节余量** —— 想再往 description 里加字，先确认值不值一次前缀抖动，并且同一轮里删掉等量字数 |
+| `toolSchemaBytes` | 12000 | 11785（11 个工具） | 8 个工具时 6496；`kirara_release` + `kirara_release_notes` 带来 +2565；media 双端 +402；2026-11 分章文档层 +903；同月实时视觉环 `kirara_ui` +1397；交接那一轮 −620（删 `kirara_route`）+133（`kirara_start` 的 `detail`）+889（`kirara_handoff`），实测到 11988；2026-12-22 收口 −308（压缩 `kirara_handoff` / `kirara_release` / `kirara_docs` 的描述）+105（`kirara_summary` 的 `openIssues`）。**余量 215 字节** —— 想再往 description 里加字，先确认值不值一次前缀抖动，并且同一轮里删掉等量字数（别抬基线） |
 | `docsRenderChars` | 4400 | 3869（search）/ 3817（section）/ 1645（map） | 宽泛关键词 + `maxHits=40`；section 的正文上限是 `docsBudgetChars − 300` |
 | `buildRenderChars` | 5600 | 5197 | 200 行 × 400 字符的假构建日志 |
 | `startRenderChars` | 1400 | 1302 | 长需求 + `auto`（含 UI + 文档同步两条额外步骤）。iOS 那条步骤只在命中 `IOS_SIGNALS` 时出现，本用例不计入 |
@@ -276,6 +280,20 @@ ok = true  exit = 0  duration = 2.3s
 === 全部工具执行完毕，插件自检通过 ===
 ```
 
+## A / C 面：MCP server、setup CLI、skills 与无头 profile
+
+`core/` 拆出来之后，同一套业务核心多了几个入口。它们都不进 DSH 的工具目录（不影响前缀缓存）：
+
+| 面 | 入口 | 覆盖 |
+| --- | --- | --- |
+| C1：MCP 直调 | `mcp/server.js`（`kirara-mcp` bin，零依赖 stdio） | 10 个工具：`profile` / `docs` / `start` / `build` / `docsync` / `release_notes` / handoff 的 `pickup` / `submit_receipt` / `status` / `delegate`。不暴露 `kirara_release`（发布留在 DSH 侧） |
+| C2：无头委派 | `core/delegate.js` + `profiles/headless-{ro,docs}.patch.yml` | `kirara_delegate_dsh`：把只读审查 / 批量文档同步交给本地无头 DSH（任务经 stdin 喂进去） |
+| 安装 / 体检 | `bin/kirara-setup.js`（`npm run setup` / `npm run doctor`） | 写 Antigravity 的 `mcp_config.json`、装 skills、写 `~/.kirara-dev/config.json` 与 `.kirara-workspace.json`；`--doctor` 跑 6 项检查，含「配置的 workspaceRoot 是否自带标记」与一次真实的 MCP stdio 握手 |
+| Skills | `skills/kirara-pickup`、`skills/kirara-dsh` | Antigravity 侧接单 + 回执（方案 A）、发起无头委派（方案 C2） |
+
+本轮**不做**、留给后续的边界：MCP server 没有并发锁 / 取消 / schema 强校验；setup CLI 遇到损坏的配置会直接重写；
+委派输出没有硬上限。这些在 DSH 侧都有对应约束，MCP 侧目前靠调用方自觉。
+
 ## 部署不变量
 
 `deploy.mjs --check` 断言的内容，共 9 项：
@@ -288,11 +306,15 @@ ok = true  exit = 0  duration = 2.3s
 | 1b | lockfile 不把宿主包当运行期依赖 | 锁文件是最终的安装意图，残留旧锁会诱导后来者把 `dependencies` 加回去 |
 | 1c | 插件清单：展示元信息可解析（`exports["./locale/*.json"]` + `locale/en.json`） | 这条最容易静默失效，DSH 只会「当作没有元信息」、列表回退显示原始包名，不报任何错 |
 | 2 | profile 的 `node_modules` 下没有 `@deepseek-ai` / `@standard-schema` 物理副本 | 模块身份唯一性的结构性兜底 |
-| 3 | profile 副本与源码**逐字节一致**（10 个文件：`package.json`、`lib/{index,impl,update,client,build-info}.js`、`cordis.patch.yml`、`README.md`、`locale/*.json`） | `file:` 安装是**拷贝**，不是软链 |
+| 3 | profile 副本与源码**逐字节一致**（`package.json`、`lib/{index,impl,update,client,build-info}.js`、`core/*.js`、`cordis.patch.yml`、`README.md`、`locale/*.json`） | `file:` 安装是**拷贝**，不是软链 |
 | 4 | 从副本入口 `require.resolve.paths()` 扫不到任何宿主包候选 | 运行时解析路径必须落在宿主侧 |
 | 5 | 副本 `lib/index.js`（引导层）存在且 > 512 B、`lib/impl.js`（实现层）> 1024 B | 防「假装部署成功」的空文件或空壳 |
 
 任一项失败 ⇒ exit 1。
+
+⚠️ 第 3 项的比对清单**不覆盖** `lib/manifest.js`、`lib/prompts.js`、`mcp/`、`bin/`、`skills/`、`profiles/`：
+这些也在 `package.json` 的 `files` 里（`node scripts/deploy.mjs` 重新部署会整包拷过去），但 `--check` 不会替你发现它们漂移。
+自更新同样只覆盖 `lib/` / `core/` / `locale/`。
 
 `bundles` 里是否包含本插件**不算失败项**。它由 `printReport()` 单独以 `!` 开头提示，
 因为「没挂载」不等于「坏了」——`--check` 仍然返回成功。
@@ -301,11 +323,12 @@ ok = true  exit = 0  duration = 2.3s
 
 | 改了什么 | 怎么生效 |
 | --- | --- |
-| `lib/impl.js`（实现层：工具、流程、`PROJECTS`） | **在插件详情页点「同步更新」**（或 `node scripts/deploy.mjs` 重新部署）—— 引导层会热重载它，不需要重启 DSH |
+| `lib/impl.js`（DSH 适配层）或 `core/*.js`（业务核心） | **在插件详情页点「同步更新」**（或 `node scripts/deploy.mjs` 重新部署）—— 引导层会热重载它，不需要重启 DSH |
 | `lib/index.js`（引导层）/ `lib/update.js`（内核） | `node scripts/deploy.mjs` 重新部署 + **完全重启 DSH**（引导层必须是启动时加载的那份） |
 | `cordis.patch.yml` / `package.json` | 重新部署 + **完全重启 DSH**（这两个只在启动时读一次） |
 | `lib/client.js`（浏览器半边） | 同步更新/重新部署后**刷新一次页面** |
-| `PROJECTS` / `SAFETY_RULES` | 同 `lib/impl.js` |
+| `PROJECTS` / `SAFETY_RULES`（`core/projects.js`） | 同 `core/*.js` |
+| `mcp/` / `bin/` / `skills/` / `profiles/` | `node scripts/deploy.mjs` 重新部署 + **完全重启 DSH**（自更新不覆盖这四个目录，`--check` 也不比对它们） |
 | 任一工具的 description / 参数 / 输出预算 | 先跑 `node scripts/cache-budget.mjs`，同步 `BUDGET` 基线，再部署 |
 | `locale/{zh,en}.json` | 重新部署（`deploy.mjs` 逐字节比对，漂移只会静默显示旧文案） |
 | 想验证本轮改动是否真的进了 profile | `node scripts/deploy.mjs --check`（有漂移 exit 1） |
