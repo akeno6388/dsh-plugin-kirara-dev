@@ -232,12 +232,15 @@ export function inspect() {
   // 3) 部署副本与源码一致（含随包文档与展示元信息）
   //    locale/*.json 提供插件列表里的标题与描述，漂移了不会报错、只会静默显示旧文案，
   //    所以必须逐字节比。
+  //    core/ 按**整棵树**列（不只 *.js）：内置预设 core/presets/kirara.json 漂移了同样不报错，
+  //    只会让没有 devloop.yml 的工作区悄悄用上一份旧的项目表。
   const mismatches = [];
-  const coreFiles = existsSync(join(pluginDir, 'core'))
-    ? readdirSync(join(pluginDir, 'core'))
-        .filter((f) => f.endsWith('.js'))
-        .map((f) => `core/${f}`)
-    : [];
+  const listCoreFiles = (dir, prefix) =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const rel = `${prefix}/${entry.name}`;
+      return entry.isDirectory() ? listCoreFiles(join(dir, entry.name), rel) : [rel];
+    });
+  const coreFiles = existsSync(join(pluginDir, 'core')) ? listCoreFiles(join(pluginDir, 'core'), 'core') : [];
   for (const rel of ['package.json', 'lib/index.js', 'lib/impl.js', 'lib/update.js', 'lib/build-info.js', 'lib/client.js', ...coreFiles, 'cordis.patch.yml', 'README.md', 'locale/en.json', 'locale/zh.json']) {
     const deployed = join(installedDir, rel);
     if (!existsSync(deployed)) {

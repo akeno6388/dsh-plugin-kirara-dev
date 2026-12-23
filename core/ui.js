@@ -1,35 +1,34 @@
 /**
- * Live visual loop (kirara_ui) for Kirara_Media (iOS + Android).
+ * Live visual loop (kirara_ui) —— 驱动合同里声明了 `uiLoop` 的那个端（真机 / 模拟器）。
+ *
+ * 证据目录、debug 包名、评审维度、预览说明都来自 `uiLoop`；iOS 起设备的脚本来自 `ios`。
  */
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { asStringList, clampText, tail } from './budget.js';
 import { runProcess, runProcessToFile } from './platform.js';
-import { expandHome, findProject, iosPlan, projectDir } from './projects.js';
-
-const UI_LOOP_REL_DIR = join('iosApp', '.tmp', 'ui-loop');
-const ANDROID_APP_ID = 'com.akeno6388.kirara.media.debug';
-
-const UI_REVIEW_AXES = [
-  '对齐与间距：与同屏其他元素比差在哪、改成多少（dp/pt，别写「再大一点」）',
-  '字号与层级：标题 / 正文 / 次要信息的字号字重颜色是否成阶梯',
-  '对比度：深色档与浅色档各看一遍，正文与次要文字是否可读',
-  '截断与溢出：长标题、长昵称、0 条与 99+ 条、空态与加载态',
-  '材质与描边：玻璃档（SoftGlass / KiraraChromeStyle）是否与其余卡片同一张表',
-  '触控热区：可点区域 ≥ 44pt，密集控件会不会互相误触',
-  '状态完整性：禁用 / 选中 / 失败 / 网络错误各有对应视觉',
-  '两端一致：同一屏 iOS 与 Android 的数值是否仍按同一张表（08.8 / 08.10）',
-];
+import {
+  buildTargets,
+  expandHome,
+  getProjects,
+  iosPlan,
+  projectDir,
+  resolveBase,
+  resolveDefaultTarget,
+  targetStep,
+  uiLoopProject,
+} from './projects.js';
 
 export function uiLoopRoot(base, p, override) {
   const raw = typeof override === 'string' ? override.trim() : '';
   if (raw) return resolve(expandHome(raw));
+  const rel = p.uiLoop?.dir ?? join('.tmp', 'ui-loop');
   const declared = projectDir(base, p);
-  if (existsSync(declared)) return join(declared, UI_LOOP_REL_DIR);
+  if (existsSync(declared)) return join(declared, rel);
   const lowered = join(base, p.dir.toLowerCase());
-  if (existsSync(lowered)) return join(lowered, UI_LOOP_REL_DIR);
-  return join(declared, UI_LOOP_REL_DIR);
+  if (existsSync(lowered)) return join(lowered, rel);
+  return join(declared, rel);
 }
 
 function uiStatePath(root) {
@@ -279,18 +278,41 @@ function nextShotIndex(root, existing) {
 }
 
 export async function executeUi(args = {}, opts = {}) {
-  const base = opts.workspaceRoot;
+  const base = resolveBase(opts);
   const hostPlatform = opts.platform || process.platform;
   const isMac = hostPlatform === 'darwin';
   const uiBudget = opts.uiLoopBudgetChars ?? 2600;
   const maxShots = Math.max(1, opts.uiLoopMaxShots ?? 6);
   const timeout = opts.uiLoopTimeoutMs ?? 120000;
-  const p = findProject('media');
-  const dir = projectDir(base, p);
   const actionRaw = String(args.action || 'plan');
   const action = ['plan', 'shot', 'review', 'status'].includes(actionRaw) ? actionRaw : 'plan';
   const requested = String(args.platform || 'auto');
   const platform = requested === 'ios' || requested === 'android' ? requested : isMac ? 'ios' : 'android';
+  const p = uiLoopProject(getProjects(base));
+  if (!p) {
+    return {
+      action,
+      platform,
+      ok: false,
+      text: clampText(
+        '当前工作区没有登记 uiLoop 的端：kirara_ui 需要 devloop.yml 里某个项目声明 uiLoop（证据目录 / debug 包名 / 评审维度）。',
+        uiBudget,
+      ),
+      loopDir: '',
+      device: '',
+      mcp: [],
+      shots: [],
+      iterations: 0,
+      shotCount: 0,
+      openIssues: 0,
+      closed: false,
+    };
+  }
+  const dir = projectDir(base, p);
+  const axes = p.uiLoop.axes ?? [];
+  const targetNames = buildTargets(p);
+  const fullTarget = targetNames.find((t) => targetStep(p, t) === 'script') ?? targetNames.at(-1) ?? 'default';
+  const primaryTarget = resolveDefaultTarget(p, 'win32');
   const loopDir = uiLoopRoot(base, p, opts.uiLoopDir);
   const stateFile = uiStatePath(loopDir);
   const state = readUiState(stateFile, platform);
@@ -328,7 +350,7 @@ export async function executeUi(args = {}, opts = {}) {
     return respond(
       false,
       [
-        `找不到 media 仓库：${dir}`,
+        `找不到 ${p.key} 仓库：${dir}`,
         `workspaceRoot 当前解析成 ${base} —— 这个目录下必须有 ${p.dir}（或同名小写）。`,
         '改法：在 profile 的 cordis.patch.yml 里给 kirara-dev 配 workspaceRoot，或设 DSH_WORKSPACE。',
       ].join('\n'),
@@ -339,12 +361,15 @@ export async function executeUi(args = {}, opts = {}) {
     `截图 ${(Array.isArray(state.shots) ? state.shots : []).length} 张 / 迭代 ${Number(state.iterations) || 0} 轮 / ` +
     `未修 ${(Array.isArray(state.openIssues) ? state.openIssues : []).length} 条`;
 
-  const axesBlock = () => ['看截图时按这 8 条逐条给「改哪个文件/控件 → 改成什么」：', ...UI_REVIEW_AXES.map((a) => `- ${a}`)].join('\n');
+  const axesBlock = () =>
+    axes.length
+      ? [`看截图时按这 ${axes.length} 条逐条给「改哪个文件/控件 → 改成什么」：`, ...axes.map((a) => `- ${a}`)].join('\n')
+      : '';
 
   if (action === 'status') {
     const summary = readUiLoopSummary(base, p, opts.uiLoopDir);
     const body = [
-      `实时视觉环（media · ${summary.platform || platform}）`,
+      `实时视觉环（${p.key} · ${summary.platform || platform}）`,
       `证据目录: ${summary.root}`,
       `状态: 截图 ${summary.shots} 张 / 迭代 ${summary.iterations} 轮 / 未修 P0-P1 ${summary.openIssues.length} 条 → ${summary.closed ? '已闭环 ✅' : '未闭环 ⚠️'}`,
       ...(summary.openIssues.length ? ['未修条目:', ...summary.openIssues.slice(0, 6).map((i) => `  - ${i}`)] : []),
@@ -363,7 +388,7 @@ export async function executeUi(args = {}, opts = {}) {
     state.openIssues = givenIssues.length ? givenIssues : [];
     writeUiState(stateFile, state);
     const closed = seenShots > 0 && state.openIssues.length === 0;
-    const lines = [`第 ${state.iterations} 轮 review（media · ${platform}）—— ${loopLine()}`];
+    const lines = [`第 ${state.iterations} 轮 review（${p.key} · ${platform}）—— ${loopLine()}`];
     if (givenIssues.length) {
       lines.push(
         '',
@@ -433,7 +458,7 @@ export async function executeUi(args = {}, opts = {}) {
         return respond(
           false,
           [
-            `抓不到截图（media · ${platform}）：${device?.error ?? '设备探测失败'}`,
+            `抓不到截图（${p.key} · ${platform}）：${device?.error ?? '设备探测失败'}`,
             device ? `命令: ${device.command}` : '',
             'MCP:',
             ...mcpLines,
@@ -464,7 +489,7 @@ export async function executeUi(args = {}, opts = {}) {
       state.platform = platform;
     }
     const body = [
-      `${captured.length ? `截了 ${captured.length} 张` : '没拿到截图'}（media · ${platform}）${deviceLine ? ` · 设备 ${deviceLine}` : ''}`,
+      `${captured.length ? `截了 ${captured.length} 张` : '没拿到截图'}（${p.key} · ${platform}）${deviceLine ? ` · 设备 ${deviceLine}` : ''}`,
       ...captured.map((c) => `  - ${c}`),
       ...(failures.length ? ['失败:', ...failures.map((f) => `  - ${f}`)] : []),
       captured.length
@@ -484,33 +509,33 @@ export async function executeUi(args = {}, opts = {}) {
   const driver = (nativeFirst.find((entry) => entry.driver) ?? mcp.find((entry) => entry.driver))?.driver ?? '';
   const preview = platform === 'ios' ? (nativeFirst.find((entry) => entry.preview) ?? mcp.find((entry) => entry.preview))?.preview ?? '' : '';
   const iosSteps = [
-    `1. 起设备并装包：${plan ? plan.script.line : 'bash iosApp/run-simulator.sh'}` +
+    `1. 起设备并装包：${plan ? plan.script.line : '（合同未登记 iOS 自检脚本）'}` +
       (xcode?.app ? `（或在 Xcode MCP 里走 ${xcode.app}）` : '') +
       ' —— 一次把「构建 + 装模拟器 + 启动」做完；之后每轮只走增量。',
     '2. 看一眼：kirara_ui(action="shot")，拿到路径后用 read_image 真正看图（这一步不能跳）。',
     driver
       ? `3. 走到目标界面：simctl 不能点、不能打字 → 用 ${driver}（tap 传坐标、type 传文本）；点完再 shot 一次。`
-      : '3. 走到目标界面：没发现可点按的 MCP → 用 DeviceHub 人肉点，或改 run-simulator.sh 的自检开关直达该屏。',
-    "4. 改代码 → kirara_build({ project: 'media', target: 'ios' })（增量链接）→ 回第 2 步。",
+      : `3. 走到目标界面：没发现可点按的 MCP → 用 DeviceHub 人肉点，或改 ${plan ? basename(plan.script.args[0]) : '自检脚本'} 的自检开关直达该屏。`,
+    `4. 改代码 → kirara_build({ project: '${p.key}', target: '${fullTarget}' })（增量链接）→ 回第 2 步。`,
     '5. 收敛：kirara_ui(action="review", issues=[]) → kirara_build + kirara_verify(purpose="ui-design") 收尾。',
   ];
   const androidSteps = [
-    `1. 装包并启动：${adbExe(hostPlatform)} install -r ${p.apk} → ${adbExe(hostPlatform)} shell monkey -p ${ANDROID_APP_ID} 1` +
+    `1. 装包并启动：${adbExe(hostPlatform)} install -r ${p.apk} → ${adbExe(hostPlatform)} shell monkey -p ${p.uiLoop.androidAppId ?? ''} 1` +
       '（debug 变体的包名带 .debug 后缀，装错包会看到旧界面）。',
     '2. 看一眼：kirara_ui(action="shot")，再用 read_image 看图（这一步不能跳）。',
     driver
       ? `3. 走到目标界面：${driver}（或 adb shell input tap X Y / input text ...），到点后再 shot 一次。`
       : `3. 走到目标界面：${adbExe(hostPlatform)} shell input tap X Y / input text ...，到点后再 shot 一次。`,
-    "4. 改代码 → kirara_build({ project: 'media', target: 'android' }) → 回第 1 步（重装 debug 包）。",
+    `4. 改代码 → kirara_build({ project: '${p.key}', target: '${primaryTarget}' }) → 回第 1 步（重装 debug 包）。`,
     '5. 收敛：kirara_ui(action="review", issues=[]) → kirara_build + kirara_verify(purpose="ui-design") 收尾。',
   ];
   const body = [
-    `实时视觉环（media · ${platform}）`,
+    `实时视觉环（${p.key} · ${platform}）`,
     deviceLine ? `设备: ${deviceLine}` : '',
     `证据: ${loopDir}   当前 ${loopLine()}`,
     'MCP:',
     ...mcpLines,
-    preview ? `预览快通道: ${preview}（只覆盖 SwiftUI 壳；:shared 的 Compose UI 仍要走上面 1–4）` : '',
+    preview ? `预览快通道: ${preview}（${p.uiLoop.previewNote ?? '只覆盖预览能渲染到的部分'}）` : '',
     '',
     '按这个顺序转（每轮只等一次增量构建 + 一张截图，不再等全量自检）:',
     ...(platform === 'ios' ? iosSteps : androidSteps),

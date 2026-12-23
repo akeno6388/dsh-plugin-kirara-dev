@@ -263,12 +263,14 @@ related: [04-数据与模型.md, 05-加密与安全.md, 99-变更记录.md]
 
 ## 8. 换项目：最小接入步骤
 
-1. 在 `PROJECTS` 里登记项目（`key` / `dir` / `build` / `docs`），并设 `techDocs` 指向分章集目录或主文档。
+1. 在工作区根的 `devloop.yml` 里登记项目（必填 `dir` / `title` / `build` / `platforms`），并设 `docs` 与 `techDocs` 指向分章集目录或主文档。
+   没有这份合同时用的是内置预设 `core/presets/kirara.json`（只含 Kirara 三端），所以**接新项目必须写合同**；字段与样例见[架构文档](architecture.md#项目事实的唯一来源devloopyml-合同回落内置预设)。
 2. 按本规范建立 `docs/技术栈文档/` 或 `app/docs/技术栈文档/`。
 3. 给每个模块章补 frontmatter 与显式锚点；把入口/索引页（如有）放进 `README.md`。
-4. 跑 `kirara_docs({ mode: 'map', project: '<key>' })`，确认章 / 节 / 锚点被正确识别；
+4. 跑 `npm run doctor`：第 0 项会确认合同合法（写坏了按文件名与逐条原因报红）。
+5. 跑 `kirara_docs({ mode: 'map', project: '<key>' })`，确认章 / 节 / 锚点被正确识别；
    末尾的审计逐条清掉。
-5. 跑 `kirara_docsync` 做一次真实改动，确认它选中的章与插入计划符合预期。
+6. 跑 `kirara_docsync` 做一次真实改动，确认它选中的章与插入计划符合预期。
 
 插件不要求目录名必须叫 `技术栈文档`，也不要求一定是单卷 99；只要求「≥2 个 `NN-标题.md`（01–89）」
 与「`99-` 流水目录/文件」这两个约定。

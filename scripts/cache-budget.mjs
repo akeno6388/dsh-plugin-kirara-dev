@@ -17,6 +17,7 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stringifyYaml } from '../core/yaml-lite.js';
 
 const pluginPath = new URL('../lib/impl.js', import.meta.url).href;
 
@@ -63,6 +64,13 @@ const WORKSPACE_ROOT = fileURLToPath(new URL('../..', import.meta.url)).replace(
  *     账目：先裁后加 —— 压缩 kirara_handoff / kirara_release / kirara_docs 的 description 与
  *     参数描述 −308，再加 kirara_summary 的 openIssues 参数 +105。裁出来的余量是为了让
  *     「close 的未决问题能进总结」不必抬基线；toolSchemaBytes 仍是 12000，不放宽。
+ *   2026-12-23 第八轮（devloop.yml 合同 / 声明层）：11 个工具 **11952 字节**，余量 48。
+ *     账目（对 v0.5.0 逐工具量 canonical 形状）：profile +106、build +57、verify +36、ui +24、
+ *     docsync +9、docs +1，summary −18、release_notes −17、release −31，合计 +167。
+ *     增量来自「去掉 project / target 枚举」之后必须用文字说清「合法值取决于当前工作区」——
+ *     枚举本身是省字节的，通用化换来的是描述变长；裁掉的是 release / release_notes / summary
+ *     里写死项目名的句子。toolSchemaBytes 仍是 12000，不放宽。
+ *     ⚠️ 余量只剩 48 字节：再动工具目录必须先删后加。
  *     ⚠️ 再往工具目录里加东西，仍然必须先在同一轮里**删掉**别的字数
  *     （而不是把 toolSchemaBytes 基线往上抬 —— 那等于用常驻前缀换临时方便）。
  */
@@ -285,7 +293,6 @@ const checks = [
     },
     BUDGET.docsyncRenderChars,
   ],
-  ['kirara_profile（三端全量）', 'kirara_profile', {}, 1200],
   // 原 kirara_route 的用例改挂到 kirara_start(detail=route)：这是同一条返回分支
   // （路线 + 待拍板项，最长的一条是「破坏性改动 ⇒ 阻塞」）。
   ['kirara_start（detail=route + 阻塞）', 'kirara_start', { request: '删除旧的评论表并重构为分表存储，需要改表结构', mode: 'full', detail: 'route' }, 1500],
@@ -306,6 +313,54 @@ for (const [label, name, args, budget] of checks) {
   // map/section 的 hits 天然为 0，不适用这条告警。
   if (name === 'kirara_docs' && (args.mode ?? 'search') === 'search' && (value.hits?.length ?? 0) === 0) {
     console.log(`      ⚠️ 本次 0 命中 —— 文档预算未被真正压到（workspaceRoot=${WORKSPACE_ROOT}，扫描 ${value.scannedFiles} 个文件）`);
+  }
+}
+
+// kirara_profile 的 render 基线必须在**内置预设的三端**上量，而且要在临时根上量：
+// 真实工作区现在可能有一份 devloop.yml（合同是唯一真值），多一个项目这份「三端全量」基线
+// 就失去意义，而且会随本机工作区的项目数变红变绿 —— 回归夹具不能依赖机器状态。
+{
+  const tmp = await mkdtemp(join(tmpdir(), 'kirara-profile-budget-'));
+  try {
+    await writeFile(join(tmp, '.kirara-workspace.json'), JSON.stringify({ schemaVersion: 1 }));
+    const run = await register(tmp);
+    const { value, text } = await exec(run.live, 'kirara_profile', {});
+    if (value.contractSource !== 'preset' || value.projects?.length !== 3) {
+      bad('kirara_profile: 临时根上应当回落到内置预设的三端', JSON.stringify({ source: value.contractSource, n: value.projects?.length }));
+    } else if (text.length > 1200) {
+      bad(`kirara_profile（预设三端全量）: render ${text.length} 字符超出预算 1200`);
+    } else {
+      ok(`kirara_profile（预设三端全量）: ${text.length} ≤ 1200 字符`);
+    }
+
+    // 合同里声明多少个项目都行（真实工作区不归夹具管），但 render 必须由 textBudget 收口。
+    const many = {
+      version: 1,
+      projects: Object.fromEntries(
+        Array.from({ length: 40 }, (_, i) => [
+          `p${String(i).padStart(2, '0')}`,
+          {
+            dir: `p${String(i).padStart(2, '0')}`,
+            title: `第 ${i} 个项目 —— `.repeat(6),
+            build: { cmd: 'node', args: [] },
+            platforms: { default: { platforms: ['darwin'], label: 'x' } },
+            docs: ['docs/a.md', 'docs/b.md'],
+            constraints: ['约束一', '约束二'],
+          },
+        ]),
+      ),
+    };
+    await writeFile(join(tmp, 'devloop.yml'), stringifyYaml(many));
+    const big = await exec(run.live, 'kirara_profile', {});
+    if (big.value.contractSource !== 'contract' || big.value.projects?.length !== 40) {
+      bad('kirara_profile: 40 个项目的合同没有被读成唯一真值', JSON.stringify({ source: big.value.contractSource, n: big.value.projects?.length }));
+    } else if (big.text.length > BUDGET.narrativeHardCap + 200) {
+      bad(`kirara_profile（合同 40 个项目）: render ${big.text.length} 字符超出硬预算 ${BUDGET.narrativeHardCap} + 截断提示`);
+    } else {
+      ok(`kirara_profile（合同 40 个项目）: ${big.text.length} ≤ ${BUDGET.narrativeHardCap} + 截断提示`, big.text.endsWith('…') ? '已截断并带提示' : '未截断');
+    }
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
   }
 }
 

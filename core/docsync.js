@@ -16,47 +16,30 @@ import {
   projectRelativePath,
   selectChapterFiles,
 } from './docs.js';
-import { findProject, IOS_SIGNALS, PROJECTS, projectDir } from './projects.js';
+import { getProjects, PROJECTS, projectDir, resolveBase, unknownProjectMessage } from './projects.js';
 import { INTERACTION_SIGNALS, UI_HINTS, isDocsOnlyText, routeRequest } from './route.js';
 import { toPosix } from './workspace.js';
 
-export const DOC_RULES = [
-  {
-    id: 'api-surface',
-    when: /接口|端点|api\b|controller|路由|请求|响应|鉴权|jwt|token|signalr|webhook|swagger/i,
-    docs: { api: ['docs/技术栈文档'] },
-    why: '接口/鉴权行为变化 ⇒ 技术栈文档的接口章 + 「更新记录」',
-  },
-  {
-    id: 'stack',
-    when: /技术栈|依赖|框架|版本|升级|sdk|nuget|gradle|kotlin|compose|winui|\.net\b|ef core|postgres|redis|minio|aspire|架构|连接字符串|约束|构建|规范|平台|slnx|x64|assemble|权限|红线/i,
-    docs: { desktop: ['@tech'], api: ['@tech'], media: ['@tech'] },
-    why: '技术栈 / 依赖 / 架构 / 构建与约束变化 ⇒ 技术栈文档（构建命令与硬约束的权威落点）',
-  },
-  {
-    id: 'ios-side',
-    when: IOS_SIGNALS,
-    docs: {
-      media: [
-        '@tech',
-        'app/docs/Kirara Media iOS P0 Mac 执行清单.md',
-      ],
-    },
-    why: 'iOS 侧构建/验证/环境坑点变化 ⇒ 技术栈文档 §64–§69（事实与实测）+ iOS P0 清单（环境与坑）',
-  },
-  {
-    id: 'requirement',
-    when: /需求|功能|交互|流程|体验|界面|ui\b|首页|评论|设置|登录|收藏|通知|列表|页面|上传|下载|令牌|实例|账号|认证|加密|方案|消息|主题|远程|接入/i,
-    docs: { desktop: ['@tech'], api: ['@tech'], media: ['@tech'] },
-    why: '功能 / 交互行为变化 ⇒ 技术栈文档的落地记录章节',
-  },
-  {
-    id: 'readme',
-    when: /安装|用法|使用说明|上手|发版|发布|版本号|下载|apk|release|部署/i,
-    docs: { desktop: ['README.md'], api: ['README.md'], media: ['README.md'] },
-    why: '安装 / 发版 / 用法变化 ⇒ README',
-  },
-];
+/**
+ * 文档同步规则来自合同：每个项目自己的 `docRules`（`{ id, re, reFlags, docs[], why }`）。
+ * 这个导出把内置预设的规则还原成 0.5.0 的「全局规则 + 按端 docs 映射」形状，只为兼容旧引用。
+ */
+function docRulesFrom(projects) {
+  const out = [];
+  for (const p of projects) {
+    for (const rule of p.docRules ?? []) {
+      let entry = out.find((r) => r.id === rule.id);
+      if (!entry) {
+        entry = { id: rule.id, when: rule.re, docs: {}, why: rule.why };
+        out.push(entry);
+      }
+      entry.docs[p.key] = rule.docs;
+    }
+  }
+  return out;
+}
+
+export const DOC_RULES = docRulesFrom(PROJECTS);
 
 export const FIX_SIGNALS = /修复|修好|修正|bug|缺陷|报错|崩溃|闪退|异常|失效|不生效|回归|hotfix|fix\b/i;
 export const CHORE_SIGNALS = /格式化|代码风格|lint|清理缓存|清理无用|重命名变量|注释调整|死代码|code format/i;
@@ -74,7 +57,7 @@ export function judgeChangeKind(feature, changes) {
 export const KIND_LABEL = {
   feature: '新增/扩展功能 —— 对外行为变了，文档必须跟上',
   fix: 'BUG 修复 —— 把「原来是什么样」修掉了，文档里描述旧行为的地方就是错的',
-  ui: '界面/交互改动 —— 界面契约（入口、状态、主题）变了，技术栈文档要跟上',
+  ui: '界面/交互改动 —— 界面契约（入口、状态、主题）变了，对应的界面/交互文档要跟上',
   docs: '文档本身的编写/同步',
   chore: '纯内部整理 —— 无对外行为变化，通常只需在更新记录留一条',
 };
@@ -84,13 +67,13 @@ function primaryDocRel(p) {
   return (p.docs ?? []).find((rel) => !/readme/i.test(rel)) ?? '';
 }
 
-export function pickDocTargets(root, keys, feature, changes, maxTargets) {
+export function pickDocTargets(root, keys, feature, changes, maxTargets, projects = PROJECTS) {
   const hay = `${feature}\n${changes.join('\n')}`;
   const tokens = featureTokens(feature, changes);
   const perProject = [];
   const missing = [];
   for (const key of keys) {
-    const p = findProject(key);
+    const p = projects.find((x) => x.key === key);
     if (!p) continue;
     const dir = projectDir(root, p);
     const idx = getProjectDocs(root, p);
@@ -208,9 +191,9 @@ export function pickDocTargets(root, keys, feature, changes, maxTargets) {
       addLegacy(spec, why);
     };
 
-    for (const rule of DOC_RULES) {
-      if (!rule.when.test(hay)) continue;
-      for (const spec of rule.docs[key] ?? []) resolveSpec(spec, rule.why);
+    for (const rule of p.docRules ?? []) {
+      if (!rule.re.test(hay)) continue;
+      for (const spec of rule.docs) resolveSpec(spec, rule.why);
     }
     if (per.length === 0) {
       if (idx.sets.length) for (const set of idx.sets) addChapterSet(set, '该端技术文档（未命中具体规则时的兜底）');
@@ -241,7 +224,12 @@ export function pickDocTargets(root, keys, feature, changes, maxTargets) {
 }
 
 export function executeDocsync(args = {}, opts = {}) {
-  const base = opts.workspaceRoot;
+  const base = resolveBase(opts);
+  const projects = getProjects(base);
+  if (args.project && !projects.some((p) => p.key === args.project)) {
+    throw new Error(unknownProjectMessage(args.project, base));
+  }
+  const byKey = new Map(projects.map((p) => [p.key, p]));
   const docsyncMaxTargets = opts.docsyncMaxTargets ?? 4;
   const feature = String(args.feature || '').trim();
   const changes = (args.changes || []).map((c) => String(c)).filter(Boolean);
@@ -252,24 +240,26 @@ export function executeDocsync(args = {}, opts = {}) {
   if (args.project) keys.add(args.project);
   for (const c of changes) {
     const norm = c.replace(/\\/g, '/').toLowerCase();
-    for (const p of PROJECTS) {
+    for (const p of projects) {
       // 声明目录名 + 磁盘上的真实目录名（repos 覆盖 / 大小写差异都算数）
       const dirs = [p.dir.toLowerCase(), basename(projectDir(base, p)).toLowerCase()];
       if (dirs.some((dir) => norm.startsWith(`${dir}/`) || norm.includes(`/${dir}/`))) keys.add(p.key);
     }
   }
   if (keys.size === 0) {
-    for (const k of routeRequest(feature, { docs: kind === 'docs' }).keys) keys.add(k);
+    for (const k of routeRequest(feature, { docs: kind === 'docs', projects }).keys) keys.add(k);
   }
 
   const required = kind !== 'chore';
   const { picked, missing, tokens } = required
-    ? pickDocTargets(base, [...keys], feature, changes, docsyncMaxTargets)
+    ? pickDocTargets(base, [...keys], feature, changes, docsyncMaxTargets, projects)
     : { picked: [], missing: [], tokens: [] };
 
-  const targets = picked.map((t) => {
-    const p = findProject(t.project);
-    const rel = `${p.dir}/${t.rel}`;
+  const targets = picked
+    .map((t) => {
+      const p = byKey.get(t.project);
+      if (!p) return null;
+      const rel = `${p.dir}/${t.rel}`;
     if ((t.kind === 'chapter' || t.kind === 'changelog') && t.file) {
       const file = t.file;
       if (file.isChangelog) {
@@ -338,19 +328,24 @@ export function executeDocsync(args = {}, opts = {}) {
       dir: p.dir,
       rel,
       path: t.abs,
-      sections: sections.length ? sections : ['（标题未命中关键词：先看目录再定位）'],
-      why: t.why,
-    };
-  });
+        sections: sections.length ? sections : ['（标题未命中关键词：先看目录再定位）'],
+        why: t.why,
+      };
+    })
+    .filter(Boolean);
 
   const hasChapterTargets = targets.some((t) => t.chapter || t.role === 'changelog');
+  // 「新增 DI 注册 / 内置方案 / 清单项时同步 XX 附录」里的附录名由合同给（docAppendix）；没有任何端声明就不写这一条。
+  const docAppendix = targets.map((t) => byKey.get(t.project)?.docAppendix).find(Boolean);
   const writingRules = hasChapterTargets
     ? [
         '章节文件 `NN-标题.md`：新增模块取下一个空号；H1 用 `# NN 标题`；frontmatter 写 module / level / files / related。',
         '小节 `## NN.M 标题`，编号在本章内连续；标题前一行加 `<a id="slug"></a>`；跨文档链接只认显式锚点：`./NN-标题.md#anchor`。',
         '新增小节骨架：`### 职责与边界` / `### 关键文件` / `### 主流程` / `### 设计决策` / `### 陷阱与约定` / `### 自测点`（按需取舍）。',
         '正文只写稳定结论；本轮改了什么只进 99 变更记录（日期倒序、最新在上），正文不写「本轮」。',
-        'frontmatter.files 补本次源文件，related 补关联章节；新增 DI 注册 / 内置方案 / 清单项时同步 14 附录。',
+        ...(docAppendix
+          ? [`frontmatter.files 补本次源文件，related 补关联章节；新增 DI 注册 / 内置方案 / 清单项时同步 ${docAppendix}。`]
+          : ['frontmatter.files 补本次源文件，related 补关联章节。']),
       ]
     : undefined;
 

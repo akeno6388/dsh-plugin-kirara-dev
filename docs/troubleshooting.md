@@ -96,7 +96,7 @@ Error: tool "kirara_build" returned invalid output: value is not lossless JSON
 文案带 `tool "…"` 前缀，看着像 harness 自己的毛病，实际是**插件返回值违规**。
 当时 API 构建本身是成功的，所以现场表现是「构建明明过了，工具却报错」。
 
-**影响面**：`PROJECTS` 里只有 media 声明了 `apk`，而 `artifact` 仅在 APK 真实存在时才赋值，
+**影响面**：项目表里只有 media 声明了 `apk`，而 `artifact` 仅在 APK 真实存在时才赋值，
 所以 api / desktop 这两端的构建验证从来没成功返回过；另一条触发路径是
 `exitCode: r.code ?? undefined`，超时或启动失败时 `code` 为 `null`，连 media 的超时路径也一起坏掉。
 
@@ -218,12 +218,17 @@ Error: SetNamedSecurityInfoW failed (Win32 5): grantWrite(<工作区根>)
 | 工具表里没有 `kirara_*` | bundle 未注册，或 DSH 没重启 | 检查 profile 的 `dsh.profile.bundles`，完全重启 DSH，开新会话 |
 | 工具调用全崩在 `undefined.prepare` | profile 里有宿主包物理副本 | `node scripts\deploy.mjs --check` 定位，然后重新部署 |
 | 工具返回 `value is not lossless JSON` | 返回值里有值为 `undefined` 的自有键 | 改成整键条件展开 |
-| `kirara_profile` 的 `workspaceRoot` 不对 | 没配置也没设 `DSH_WORKSPACE` | 在 profile 的 `cordis.patch.yml` 里覆盖，或设环境变量；0.5.0 起显式根必须自带标记（`.kirara-workspace.json` 或至少一个子仓库），`npm run doctor` 的第 2b 项会指出被跳过的根 |
+| `kirara_profile` 的 `workspaceRoot` 不对 | 没配置也没设 `DSH_WORKSPACE` | 在 profile 的 `cordis.patch.yml` 里覆盖，或设环境变量；0.5.0 起显式根必须自带标记（`.kirara-workspace.json`、`devloop.yml` 或至少一个已知子仓库），`npm run doctor` 的第 2b 项会指出被跳过的根 |
+| 所有 `kirara_*` 工具都报「`<路径>/devloop.yml` 合同不合法」 | 工作区根的合同写坏了（YAML 语法或字段形状）。有合同时它是唯一真值，**不会**静默回落预设 | 按报错里的文件名、行号与逐条原因修；`npm run doctor` 的第 0 项列出同样的原因；想临时回到内置预设就把它改名或挪走 |
+| 工具报「未知子项目：x（可选：…）」 | `project` 参数不再有 schema 枚举，合法值由合同决定 | 用 `kirara_profile` 看当前工作区的项目 key，或直接照报错里列出的填 |
+| `kirara_build` 报「未知构建目标：x（… 可选：auto, …）」 | `target` 填了项目没声明的目标；单目标项目只有 `auto` / `default` | 照报错里列出的合法值填；多目标项目的目标名 `kirara_start` 会列出 |
+| 放了 `devloop.yml` 之后三端行为变了 | 有合同时内置预设**整表被遮蔽**，只编排合同里声明的项目 | 把 desktop / api / media 也写进合同（照抄 `docs/examples/devloop.yml`），或删掉合同回落预设 |
+| 改了 `devloop.yml` 但行为没变 | 合同按 mtime + 文件大小缓存；改错了文件 | 确认改的是**工作区根**那份（不是仓库里的 `docs/examples/devloop.yml`）；同一毫秒内做了等长改写时缓存不会失效，再改一个字符即可 |
 | `pwsh` 报 `SetNamedSecurityInfoW failed` | 工作区目录缺「当前用户完全控制」ACE | 跑 `diagnose-windows-sandbox-acl` |
 | 改了源码但行为没变 | `file:` 安装是拷贝，副本没刷新 | `node scripts\deploy.mjs` |
 | 明明是改文档，却被判成 `full`/`small` 要构建 | `mode=docs` 的判定词表刻意保守（缺「章节/段落」这类结构词） | 显式传 `mode: 'docs'` |
 | `kirara_verify` 反复要求先给截图 | **不是故障**：UI 改动必经截图（`needScreenshots`），不看图就改样式等于盲改 | 截图后带 `purpose: 'ui-design'` 再调一次 |
-| `kirara_docsync` 推荐的文档打不开 | 规则命中了不存在的路径（`PROJECTS.docs` 里的死链） | 看返回里的 `missing` 字段，修 `PROJECTS[].docs` |
+| `kirara_docsync` 推荐的文档打不开 | 规则命中了不存在的路径（项目表 `docs` 里的死链） | 看返回里的 `missing` 字段，修 `devloop.yml`（或内置预设）里该项目的 `docs` / `docRules[].docs` |
 | `kirara_docs({ mode: 'map' })` 只列单篇、不显示章节 | 该目录不满足分章集判定：需要 **≥2 个 `NN-标题.md`（01–89）**；`99-变更记录/` 是流水卷，不算模块章 | 补模块章，或确认 `techDocs` / `docs` 指到了分章集目录；规则见[写作规范](doc-conventions.md) |
 | `kirara_docs({ mode: 'section' })` 找不到小节 | 传了自动锚点（如 `#03.2`），或该 H2 前没有显式 `<a id>` | 先 `mode=map, chapter='03'` 看节号与锚点；给目标 H2 前补 `<a id="slug"></a>` |
 | `mode=map` 末尾的审计一直报断链 | 文档集不完整（例如 `Kirara_Server_Studio` 当前缺 `12-应用与下载管理.md` / `13-构建发布与安装.md`） | 补齐缺失章，或把引用改成现有章/锚点；审计只报事实，不会自动改文档 |
@@ -234,7 +239,7 @@ Error: SetNamedSecurityInfoW failed (Win32 5): grantWrite(<工作区根>)
 | `kirara_release` 说「README 未更新到本版本」 | README 里还写着**上一个**版本号，它明显在跟版本却没跟上 | 把 README 里的版本号与新增功能一起更新 |
 | `kirara_release_notes` 的区间大得离谱 | 该仓库没有任何版本 tag，退回了首个提交（后端仓库就是） | 用 `from` 显式收窄；或给发布打 tag |
 | `kirara_release` 报「脚本产出的校验码与实际不一致」 | 产物在写校验码之后又被改动，或脚本本身有问题 | 查 `tools/build_release.ps1`；**不要**改成照抄脚本给的哈希 |
-| `kirara_release` 报「找不到产物」 | 发布脚本改了输出文件名或目录，与 `PROJECTS[].release.package.from` 的正则对不上 | 改 `PROJECTS[].release.package.from`（正则 + 目录），别改工具逻辑 |
+| `kirara_release` 报「找不到产物」 | 发布脚本改了输出文件名或目录，与项目表 `release.package.from` 的正则对不上 | 改 `devloop.yml`（或内置预设）里该项目的 `release.package.from`（正则 + 目录），别改工具逻辑 |
 | `kirara_build` 对 media 报 `exit=9009` / `JAVA_HOME is not set` | **不是插件故障**：宿主进程的 PATH 里没有 `java`，`gradlew.bat` 内部空转 | 给 DSH 的启动环境设 `JAVA_HOME`（JDK 17+），或在有 JDK 的终端里先跑一次 |
 | `kirara_build({ project: 'media', target: 'ios' })` 在 Windows 上「只跑了 klib」 | **设计如此**：链接 / 出包 / 模拟器自检只有 macOS 能做 | 看返回的 `macCommands`，在 Mac 上照抄执行；这是交接，不是失败 |
 | 在 Mac 上 `target=android` 构建失败 | 那台机器没装 Android SDK（P0 清单 §9.2-⑤ 实测） | Android 回归回 Windows；Mac 上默认走 `target=ios` |

@@ -16,8 +16,8 @@ dsh-plugin-kirara-dev/
 │   ├── update.js              #   自更新内核：查远端 / 下产物 / 解 tar.gz / 状态机 / 回滚
 │   ├── client.js              #   浏览器半边：插件详情页里的徽标 / 按钮 / 更新区段
 │   └── build-info.js          #   发版印章（随包这一份对应哪个提交，scripts/stamp.mjs 写）
-├── core/                      # 业务核心（19 个模块，零 DSH 依赖，DSH / MCP / CLI 三端共用）
-│   ├── projects.js            #   PROJECTS：项目事实的唯一来源 + 平台感知的构建命令行
+├── core/                      # 业务核心（21 个模块，零 DSH 依赖，DSH / MCP / CLI 三端共用）
+│   ├── projects.js            #   项目表访问（getProjects / findProject / 目标解析 / 占位符）+ 平台感知的构建命令行
 │   ├── workspace.js           #   工作区根解析（5 级）/ 原子写 / 路径安全
 │   ├── route.js               #   路由判定（resolveRoute / executeStart）
 │   ├── docs.js / docsync.js   #   分章文档层 / 文档同步
@@ -29,14 +29,17 @@ dsh-plugin-kirara-dev/
 │   ├── handoff-window.js      #   交接窗口账本（落盘 window.json），open 的硬门禁
 │   ├── prompts.js             #   交接包的文字层：brief 九节 / prompt.md / 回执契约（纯函数，无 IO）
 │   ├── delegate.js            #   方案 C2：把只读审查 / 文档同步委派给无头 DSH
-│   └── headless-config.js     #   无头 profile 的模型 / 凭据检查与 patch 渲染
+│   ├── headless-config.js     #   无头 profile 的模型 / 凭据检查与 patch 渲染
+│   ├── contract.js            #   devloop.yml 合同：读取 / 校验 / 编译正则 / 按 mtime 缓存 / 内置预设
+│   ├── yaml-lite.js           #   零依赖 YAML 子集解析 + 生成（子集外按行号报错，不猜）
+│   └── presets/kirara.json    #   内置 Kirara 预设（0.5.0 的 PROJECTS 逐字段冻结）
 ├── mcp/                       # 方案 C1：零依赖 stdio MCP server（10 个工具，给 Antigravity / Claude Code）
 │   ├── server.js
 │   └── protocol.js
 ├── bin/kirara-setup.js        # 安装 / 体检 CLI（--dry-run / --doctor / --write-workspace-config）
 ├── skills/                    # kirara-pickup（接单 + 回执）/ kirara-dsh（无头委派）
 ├── profiles/                  # 无头 DSH 的两个 profile patch（headless-ro / headless-docs）
-├── tests/                     # node:test 单测（npm test）
+├── tests/                     # node:test 单测（npm test；含 devloop 合同验收与 yaml-lite 往返）
 ├── locale/{zh,en}.json        # 插件在插件列表里显示的名称与描述
 │                              #   （deploy.mjs 会逐字节比对这两个文件，漂移=列表显示旧文案）
 ├── scripts/                   # 开发期自检夹具，不进 profile
@@ -50,6 +53,7 @@ dsh-plugin-kirara-dev/
 │   ├── update-live-check.mjs  # 自更新真实链路（联网打真 GitHub）
 │   └── client-panel-test.mjs  # 浏览器半边（详情页控件）无浏览器回归
 └── docs/
+    └── examples/devloop.yml   #   本工作区当前那份合同（三个预设项目 + server_app），可当模板
 ```
 
 ## 前缀缓存契约：改这个插件时最容易踩坏的东西
@@ -74,18 +78,73 @@ DSH 的请求按「最长相同前缀」复用 provider 缓存。插件能影响
 注意**自更新只覆盖 `lib/` / `core/` / `locale/`**（`lib/update.js` 的 `SYNCED_DIRS`）：
 `mcp/`、`bin/`、`skills/`、`profiles/` 变了要走 `node scripts/deploy.mjs` 重新部署。
 
-## `PROJECTS`：项目事实的唯一来源
+## 项目事实的唯一来源：`devloop.yml` 合同（回落内置预设）
 
-`core/projects.js` 的 `PROJECTS` 数组是三端项目事实的唯一来源。各端构建方式、TFM、硬约束变化时
-只改这里，不需要碰工具逻辑。
+`core/projects.js` 不再持有项目表。事实按这个顺序取：
+
+1. `<workspaceRoot>/devloop.yml` 存在 ⇒ **它是唯一真值**（`core/contract.js` 读取 → 校验 → 编译正则 → 冻结）；
+2. 不存在 ⇒ 回落到内置预设 `core/presets/kirara.json` —— 0.5.0 的 `PROJECTS` 逐字段冻结而来。
+
+`PROJECTS` / `PLATFORM_MATRIX` / `ROUTE_SIGNALS` / `EXPLICIT_REPO_SIGNALS` / `DOC_RULES` 仍是导出，
+但只是**预设的快照**（给旧引用与夹具用）；运行期一律走 `getProjects(root)` / `findProject(key, root)`。
+`kirara_profile` 会回 `contractSource: 'contract' | 'preset'`（合同时再带 `contractFile`）说明这次读的是哪一份。
+
+### 合同形状（`version: 1`）
+
+顶层三项：`version`（必须是 1）、`safetyRules`（进程清理红线；合同没写就是没有 —— 预设那几条只在回落预设时出现）、
+`projects`（至少一个）。`projects.<key>` 的 key 必须匹配 `^[a-z][a-z0-9_-]*$`，工具入参里的 `project` 就是它。
+
+| 字段 | 必填 | 含义 |
+| --- | --- | --- |
+| `dir` / `title` | ✅ | 仓库目录名（相对工作区根）/ 显示名 |
+| `build` | ✅ | `{ cmd, args }` —— `kirara_build` 真跑的那条命令 |
+| `run` / `publish` | | `{ cmd, args }` |
+| `stack` / `tfm` / `specs` / `apk` | | 显示与技术栈事实；`apk` 是构建产物路径 |
+| `platforms` | ✅ | 构建目标 → `{ platforms: [win32\|darwin\|linux], label, step? }`。**单目标项目用 `default` 键**；多目标项目的能力键是 `<key>:<目标>`。`step` ∈ `build`（默认）/ `klib` / `link` / `script` |
+| `defaultTarget` | | 多目标项目的默认目标：目标名，或 `{ win32, darwin, linux }` → 目标名 |
+| `route` | | `repo`（点名仓库）/ `signals`（路由信号）/ `ui`（界面信号）/ `db.{action,object}` + `dbQuestion` / `dbOptions` / `dbRecommend`（数据库结构变更的阻塞决策） |
+| `ui` / `uiLoop` | | 有用户可见界面（交接包要求视觉环）/ `kirara_ui` 能驱动的端（`{ dir, androidAppId, axes, previewNote }`） |
+| `ios` | | iOS 那一半的事实（`targets` / `versionLock` / `klibTasks` / `linkTasks` / `script` / `env` / `device` / `evidenceDir` / `shots` / `javaHome` / `simGui` / `docs` / `pitfalls` / `androidOnlyPaths` / `iosPaths`）。声明了 `ios` 就必须在 `platforms` 里同时有 `step: klib` 与 `step: script` 的目标 |
+| `docRules` | | `[{ id, re, reFlags?, docs: [...], why }]`：文档同步的「变化特征 → 文档」规则 |
+| `techDocs` / `docAppendix` | | 技术栈主文档（分章集目录或单篇）/ 章节 frontmatter 的附录名 |
+| `docs` / `constraints` | | 文档清单（**只列真实存在**的路径）/ 硬约束 |
+| `verify` | | `{ howToInstall, howToInstallIos, steps[], stepsIos[] }`；`steps[].action` / `expected` 留空表示「按本次改动补写」 |
+| `release` | | 发布现实：`versionFrom` / `bump` / `publish` / `package` / `preflight` / `readme`。见[发布链路](#发布链路kirara_release--kirara_release_notes) |
+| `device` / `mcp` / `mcpIos` / `mcpBrowser` | | 真机决策（`{ question, options, recommend }`）/ MCP 用法提示 |
+
+`docs/examples/devloop.yml` 是本工作区当前那份合同（三个预设项目 + `server_app`），可直接当模板。
+
+### 正则、占位符与校验
+
+- **正则**：字段名 `re` 的字符串编译成 `RegExp`，flags 取同级 `reFlags`（默认空）；`route.repo / signals / ui / db.*` 一律加 `i`。正则不合法直接报错，不静默忽略。
+- **占位符**：`{dir} {run} {build} {apk} {script} {device} {evidenceDir} {simGui} {bundleId} {key} {title} {javaHome}`，只认这几个名字（文档正文里的 `{ success, data }` 不会被吃掉）。
+- **YAML 子集**（`core/yaml-lite.js`）：块映射 / 块序列（含与父键同缩进的序列）/ 单行流式集合 / 引号标量 / 注释 / 一个前导 `---`。子集外（Tab 缩进、块标量、锚点、标签、指令、复杂键、多文档、重复键、引号或括号没闭合、缩进不一致）**按行号报错，绝不猜**。
+- **结构校验**：`validateContract()` 一次性列出所有问题（未知字段、类型不对、必填缺失、`default` 与别的目标并列、`defaultTarget` 指向不存在的目标、未知宿主平台……），`normalizeContract()` 抛 `ContractError`。`loadContract()` **不抛**：返回 `{ ok: false, error }`，由调用方决定 —— 工具调用会带着文件名与逐条原因失败，`kirara-setup --doctor` 的第 0 项检查把它报成红。
+- **缓存**：按 `mtime + size` 缓存，编辑合同后下一次调用即生效，不需要重启。
+
+### 运行时校验（schema 不再枚举）
+
+工具目录是前缀缓存的一部分，所以 `project` / `target` 的枚举被去掉了 —— 合法值取决于当前工作区，
+描述里只能说「工作区的项目 key」。代价是运行期必须自己校验，报错时列出合法值：
+
+| 情况 | 行为 |
+| --- | --- |
+| 未知 `project` | `kirara_profile` / `kirara_docs` / `kirara_docsync` 抛 `未知子项目：x（可选：…）`；`kirara_build` / `kirara_verify` / `kirara_release` / `kirara_release_notes` 返回结构化错误 |
+| 未知 `target` | `kirara_build` 失败并列出 `auto, <该项目声明的目标>`（单目标项目是 `auto, default`）—— **不静默回落到默认目标**，否则「构建过了」会变成一句与请求无关的假话 |
+| 合法目标名从哪知道 | `kirara_start` 的 `targets[].buildTargets`（多目标项目还会随构建命令一起渲染出来） |
+
+### 与 `.kirara-workspace.json` 的分工
+
+`.kirara-workspace.json` 保持 schemaVersion 1，只管 `repos` 目录覆盖与根标记；项目事实全在 `devloop.yml`。
+工作区根的判定标记多了一个 `devloop.yml`，「已知子仓库」= 内置预设 ∪ 该目录自己的合同声明的 `dir`。
 
 ## 工作区根解析（`core/workspace.js`）
 
 三端（DSH / MCP / CLI）共用同一个解析器，5 级：
 
 1. 显式 `workspaceRoot` 选项或 `KIRARA_WORKSPACE_ROOT` —— **必须自带标记**：目录下有
-   `.kirara-workspace.json`，或至少一个已知子仓库（`Kirara_Server_Studio` / `Kirara_Server-API` /
-   `Kirara_Media`，大小写不敏感），或自己就是某个仓库。没有标记就跳过它继续往下找，并把被跳过的根
+   `.kirara-workspace.json` / `devloop.yml`，或至少一个已知子仓库（内置预设的三个 ∪ 该目录自己的
+   `devloop.yml` 声明的 `dir`，大小写不敏感），或自己就是某个仓库。没有标记就跳过它继续往下找，并把被跳过的根
    记进 `resolveWorkspaceRootDetailed()` 的 `warnings` / `rejected` —— 写操作（`kirara_handoff(open)`）
    遇到 `rejected` 会拒绝，避免把交接单写进「不是配置的那个根」。
 2. `DSH_WORKSPACE` 或 MCP client roots（向上探测到标记为止）。
@@ -100,7 +159,7 @@ close 时的磁盘核验却在真正的根下做 —— 同一张单子两套根
 
 | 字段 | 含义 |
 | --- | --- |
-| `key` | 工具入参用的标识：`desktop` / `api` / `media` |
+| `key` | 工具入参用的标识（合同里的项目 key；预设是 `desktop` / `api` / `media`） |
 | `dir` | 仓库目录名，相对 `workspaceRoot` |
 | `title` / `stack` / `tfm` | 显示用的名称、技术栈、目标框架 |
 | `build` / `publish` / `run` | 命令与参数，`{ cmd, args }` |
@@ -120,6 +179,9 @@ close 时的磁盘核验却在真正的根下做 —— 同一张单子两套根
 | api | `Kirara_Server-API` | ASP.NET Core 10 + Aspire 13.2.4 + PostgreSQL 16 / EF Core 10 + Redis + MinIO + SignalR | — |
 | media | `Kirara_Media` | Kotlin Multiplatform + Compose Multiplatform 共享 UI（`:shared`）+ Koin；Android 壳 Jetpack Compose + Hilt + OkHttp + Coil，iOS 壳 SwiftUI + WKWebView | — |
 
+上表是**内置预设**的值。工作区里放了 `devloop.yml` 就以合同为准（示例见 `docs/examples/devloop.yml`，
+比预设多一个 `server_app`）；完整字段见[合同形状](#合同形状version-1)。
+
 ### 内置命令里刻意绕开的坑
 
 - **api 只构建 `Server` 单项目**：`Kirara_Server-API.Server` 会带出 Core / Infrastructure / Shared，
@@ -128,7 +190,7 @@ close 时的磁盘核验却在真正的根下做 —— 同一张单子两套根
   > **已修复的历史坑（2026-10）**：`Kirara_Server-API.slnx` 曾引用不存在的
   > `test-assets/DbCheck/DbCheck.csproj`，整解构建以 `MSB3202` 在 0.8 秒内失败，这也是当初
   > 改成单项目构建的起因。该悬空引用已删除（`kirara_server-api` 4db2275），整解现在可以构建成功；
-  > 相应地把这条「绕坑」说明与 `PROJECTS.api.constraints` 里的悬空引用条目一并去掉了。
+  > 相应地把这条「绕坑」说明与 `api.constraints` 里的悬空引用条目一并去掉了。
 - **desktop 必须显式给平台**：`Kirara_Server_Studio.slnx` 只注册了 `x64`，命令里固定带 `-p:Platform=x64`。
   （2026-10-15 工程更名：`Kirara_Server-WinUI.slnx` / `.csproj` → `Kirara_Server_Studio.slnx` / `.csproj`，旧名已不存在。）
 - **media 不跑单元测试**：按项目约定只用构建 + 实机/模拟器验证。
@@ -140,7 +202,7 @@ close 时的磁盘核验却在真正的根下做 —— 同一张单子两套根
 
 ### media 的 iOS 半边：一条跨两台机器的链
 
-这是本插件里唯一**不是单机流程**的一段，所以它的事实全部集中在 `PROJECTS.media.ios`，
+这是本插件里唯一**不是单机流程**的一段，所以它的事实全部集中在 `media.ios`（预设与合同同形），
 而不是散进各个工具：
 
 | 步骤 | 命令 | 能在哪跑 |
@@ -164,9 +226,9 @@ close 时的磁盘核验却在真正的根下做 —— 同一张单子两套根
 只在 `kirara_verify` 的 iOS 清单里挑最相关的几条出现，完整清单永远指向
 `Kirara_Media/app/docs/Kirara Media iOS P0 Mac 执行清单.md`。
 
-## `SAFETY_RULES`：进程清理红线
+## `safetyRules`：进程清理红线
 
-`SAFETY_RULES` 会随 `kirara_profile` / `kirara_start` 一起返回，内容是：
+`safetyRules`（预设的 `SAFETY_RULES`，或合同顶层声明的那份）会随 `kirara_profile` / `kirara_start` 一起返回。预设的内容是：
 
 - 禁止按进程名批量杀 `dotnet.exe` —— VS Code 的 C# Dev Kit 依赖它（CPS 宿主 + MSBuild 节点），
   误杀会导致语言服务反复重建、VS Code 内存飙升
@@ -195,6 +257,10 @@ media 是双端，Android 与 iOS **共用同一个 `key`**（同一批 `:shared
 平台差异不拆成两个「端」，而是由 `kirara_build` 的 `target` 收口。
 `IOS_SIGNALS` 单独抽成一个常量，被路由、文档选择、验证清单三处共用 ——
 否则会出现「路由说是 iOS、验证清单却给 Android 的 adb 步骤」这种自相矛盾。
+
+这些信号现在来自各项目自己的 `route.repo` / `route.signals` / `route.ui`（`signalsFrom(projects)`），上表是预设的值。
+合同里 `route.ui` 命中时，判定依据会回显**实际命中的那个词**（预设里那句写死的「@/评论类」已经去掉）。
+没有任何信号命中时落到合同里的第一个项目（只有一个项目时就是它）。
 
 ### 升级为 `full` 的信号
 
@@ -277,7 +343,7 @@ docsOnly = A ∧ (B ∨ C) ∧ (¬D ∨ C)
 - 某目录同时有 **≥2 个 `NN-标题.md`（01–89）** ⇒ 一个分章集；
 - `99-变更记录/` 是流水卷目录，不参与模块章判定；其文件作为 `changelog`；
 - `_` 开头的文件是规范/临时文件，不参与正文检索；`README.md` 作为入口元信息；
-- `PROJECTS.docs` 里登记的目录也按同一规则展开。
+- 项目表 `docs` 里登记的目录也按同一规则展开。
 
 因此新增章节、拆分模块、换项目都不需要改插件；只要目录符合[写作规范](doc-conventions.md)。
 单篇文档仍按文件级处理（历史形态：api 的 `API 完整文档`、media 的旧技术栈文档），两种形态可以共存；
@@ -330,11 +396,11 @@ docsOnly = A ∧ (B ∨ C) ∧ (¬D ∨ C)
 
 只报「下一轮会读错/写错」的问题，不做排版检查；条数上限与去重避免把 map 输出本身撑爆。
 
-### 与 `PROJECTS` 的衔接
+### 与项目表的衔接
 
-- `PROJECTS.desktop.docs` 写目录 `docs/技术栈文档`（不是某一篇）：`kirara_start` 会按请求关键词
+- `desktop.docs`（预设与合同同形）写目录 `docs/技术栈文档`（不是某一篇）：`kirara_start` 会按请求关键词
   选 1–3 章推荐，`kirara_profile` 只显示「N 章 + 用 map 展开」；
-- `PROJECTS.desktop.techDocs` 指向同一个分章集，供 `kirara_docsync` 的 `@tech` 规则解析；
+- `desktop.techDocs` 指向同一个分章集，供 `kirara_docsync` 的 `@tech` 规则解析；
 - 单篇形态（api / media 当前）仍让 `techDocs` 指向那一篇文件，规则表不用分叉。
 
 ## 文档同步（`kirara_docsync`）
@@ -357,9 +423,10 @@ docsOnly = A ∧ (B ∨ C) ∧ (¬D ∨ C)
 `CHORE_SIGNALS` 刻意**不含**依赖升级 / 版本号 / 构建脚本 —— 这些恰恰会改动技术栈文档与 README
 （文档里写着 NuGet 清单、Gradle 版本、发版步骤），归 `chore` 会把真正该同步的文档漏掉。
 
-### 文档选择（`DOC_RULES`）
+### 文档选择（`docRules`）
 
-「变化特征 → 文档」的规则表，命中哪条会随结果返回（`why` 字段）：
+「变化特征 → 文档」的规则表，命中哪条会随结果返回（`why` 字段）。规则来自各项目自己的 `docRules`
+（`DOC_RULES` 是预设的快照，按「规则 id → 端」还原成下表）；一条都没命中时兜底到 `techDocs`：
 
 | 规则 | 触发特征 | 目标文档 |
 | --- | --- | --- |
@@ -369,7 +436,7 @@ docsOnly = A ∧ (B ∨ C) ∧ (¬D ∨ C)
 | `requirement` | 需求 / 功能 / 交互 / 流程 / 界面 / 首页 / 评论 / 设置 / 登录 / 令牌 / 实例 / 账号 / 认证 / 加密 / 方案 / 消息 / 主题 / 远程 | 各端 `@tech` |
 | `readme` | 安装 / 用法 / 发版 / 版本号 / 下载 / apk / 部署 | 各端 `README.md` |
 
-`@tech` 由 `primaryDocRel()` / 分章集解析：有分章集 ⇒ 进入选章；没有 ⇒ 落到 `PROJECTS.techDocs` 的单篇。
+`@tech` 由 `primaryDocRel()` / 分章集解析：有分章集 ⇒ 进入选章；没有 ⇒ 落到 `techDocs` 的单篇。
 路径不存在的会在 `missing` 里报出来（不静默跳过）。一条规则都没命中时兜底到 `@tech`。
 
 ### 选章、选节与插入计划
@@ -401,7 +468,7 @@ docsOnly = A ∧ (B ∨ C) ∧ (¬D ∨ C)
 这是插件里唯一**有不可逆副作用**的一段，所以它的设计原则与其余工具相反：其余工具在「给模型信息」，
 这两个在「替模型做决定，而且做错了收不回来」。由此派生三条约束：
 
-1. **不发明流程，只固化各端已经在用的流程。** 打包口径写在 `PROJECTS[].release` 里，而不是散在
+1. **不发明流程，只固化各端已经在用的流程。** 打包口径写在合同各项目的 `release` 里，而不是散在
    `execute` 里 —— 三端的发布现实（脚本路径、版本号来源、产物命名、前置条件）差异极大，
    混在一起必然写成 if-else 泥潭。
 2. **动手之前先把所有前置条件查一遍。** docker 没起、`keystore.properties` 缺失、README 没跟上，
@@ -410,7 +477,7 @@ docsOnly = A ∧ (B ∨ C) ∧ (¬D ∨ C)
 3. **凡是有校验的地方都必须真校验。** 脚本给了校验码不算数，重新算一遍比对，对不上判失败。
    照单全收等于把校验这一步变成装饰。
 
-### `PROJECTS[].release` 字段
+### `release` 字段（合同）
 
 | 字段 | 含义 |
 | --- | --- |
@@ -420,6 +487,9 @@ docsOnly = A ∧ (B ∨ C) ∧ (¬D ∨ C)
 | `package` | 产物怎么来、叫什么。`mode: 'collect'` = 脚本产出固定文件名，插件找出来改名；`mode: 'script'` = 脚本自己输出到目标目录，插件**核验**（规范名不存在时按 `from.re` + mtime 快照找出「本次新产生/被改写」的候选，唯一才改名、并同步改写校验码正文里的文件名；候选不唯一则拒绝猜测）；`mode: 'docker-tar'` = api 的 `docker build` + `docker save` |
 | `preflight` | 前置条件：`docker`（守护进程可用）/ `file`（某个文件必须存在） |
 | `readme` | 给用户看的 README，发布门禁逐个检查。数组为空表示该端跳过这一步（api 就是） |
+
+没有声明 `release.publish.script` 或 `release.package.mode: docker-tar` 的项目，`kirara_release` 会直接拦下
+（只能出 `kirara_release_notes` 素材）—— 不会去跑一个不存在的脚本。
 
 ### 版本号解析与递增
 
@@ -534,7 +604,7 @@ MCP 服务器更新后，三个事实被补上：Xcode MCP 的 `DeviceInteractio
 PNG 会变成坏图**且不报错**。所以另有一个 `runProcessToFile()`（`createWriteStream` + 二进制管道），
 并且等 `stream.end()` 回调再收尾，否则紧接着读文件会拿到截断的图。
 
-**② 模拟器要按 UDID 选，不能按写死的机型名。** `PROJECTS.media.ios.device` 写的是
+**② 模拟器要按 UDID 选，不能按写死的机型名。** `media.ios.device` 写的是
 `iPhone 18 Pro`，而某台机器上只装了 `18 Pro Max`：`xcodebuild` 会回落 "My Mac" 并报
 doesn't match 平台。`pickSimulator()` 的优先级是「配置名 → booted 的 iPhone → 任意 booted →
 第一台可用 iPhone」，与 `run-simulator.sh` 的自愈逻辑一致。
@@ -574,7 +644,7 @@ kirara_summary / kirara_release_notes / kirara_release
 ```
 
 它**不替换任何既有工具**：`kirara_build` / `kirara_ui` / `kirara_verify` 仍是 DSH 侧的验证手段，
-外部模型那边只是复用同一批事实（`PROJECTS` 的构建命令与约束、`docsForProject()` 的文档线索、
+外部模型那边只是复用同一批事实（项目表的构建命令与约束、`docsForProject()` 的文档线索、
 `searchDocScopes()` 的检索结果）。这也意味着**同一个需求在哪条链上得到的事实是一致的**。
 
 ### 两个路由入口为什么合并成一个
@@ -653,10 +723,10 @@ kirara_summary / kirara_release_notes / kirara_release
 
 | 变化 | 要改哪里 |
 | --- | --- |
-| 某端构建方式 / TFM / 硬约束变了 | `core/projects.js` 的 `PROJECTS` |
-| 新增或调整关键词路由 | `ROUTE_SIGNALS` / `UI_HINTS` / `INTERACTION_SIGNALS` / `DESTRUCTIVE_SIGNALS` |
+| 某端构建方式 / TFM / 硬约束变了 | 工作区的 `devloop.yml`（没有合同时是 `core/presets/kirara.json`） |
+| 新增或调整关键词路由 | 各项目的 `route.repo` / `route.signals` / `route.ui`（预设即 `ROUTE_SIGNALS`）；通用词表 `UI_HINTS` / `INTERACTION_SIGNALS` / `DESTRUCTIVE_SIGNALS` 在 `core/route.js` |
 | 新增或调整「纯文档变更」判定 | `DOC_TARGET` / `DOC_ACTION` / `DOC_STRUCTURE` / `DOC_CODE_OBJECT` |
-| 新增或调整「该同步哪几篇文档」 | `DOC_RULES`（规则表）与 `CHORE_SIGNALS` / `FIX_SIGNALS` / `FEATURE_SIGNALS`（定性） |
+| 新增或调整「该同步哪几篇文档」 | 各项目的 `docRules`（预设即 `DOC_RULES`）与 `CHORE_SIGNALS` / `FIX_SIGNALS` / `FEATURE_SIGNALS`（定性） |
 | 新增/调整分章文档的发现、编号、锚点、审计规则 | `findChapterDirs` / `parseDocFile` / `auditChapterSet`，并同步 `docs/doc-conventions.md` 与 `scripts/doc-layer-test.mjs` |
 | 换了视觉复核模型 | `VISION_PROVIDER` / `VISION_MODEL` |
 | 改了交接包的九节文案 / prompt / 回执契约 | `core/prompts.js`（纯函数，`scripts/handoff-test.mjs` 覆盖），并同步 `docs/handoff.md` |

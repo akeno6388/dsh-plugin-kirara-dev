@@ -6,7 +6,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { basename, join, relative, resolve } from 'node:path';
 import { asStringList, clampLine, clampText } from './budget.js';
-import { PROJECTS, projectDir } from './projects.js';
+import { getProjects, PROJECTS, projectDir, resolveBase, unknownProjectMessage } from './projects.js';
 import { toPosix } from './workspace.js';
 
 const CHAPTER_FILE_RE = /^(\d{1,3})-(.+)\.md$/i;
@@ -728,8 +728,8 @@ export function pickSections(file, tokens) {
   return picked;
 }
 
-export function docScopes(base, projectKey) {
-  return (projectKey ? PROJECTS.filter((p) => p.key === projectKey) : PROJECTS).map((p) => ({
+export function docScopes(base, projectKey, projects = PROJECTS) {
+  return (projectKey ? projects.filter((p) => p.key === projectKey) : projects).map((p) => ({
     p,
     idx: getProjectDocs(base, p),
   }));
@@ -937,12 +937,16 @@ export function docsForProject(base, p, iosFocus, request = '') {
 
 /** Execute `kirara_docs` without Cordis. */
 export function executeDocs(args = {}, opts = {}) {
-  const base = opts.workspaceRoot;
+  const base = resolveBase(opts);
+  const projects = getProjects(base);
+  if (args.project && !projects.some((p) => p.key === args.project)) {
+    throw new Error(unknownProjectMessage(args.project, base));
+  }
   const docsMaxHits = opts.docsMaxHits ?? 12;
   const docsLineChars = opts.docsLineChars ?? 200;
   const docsBudget = opts.docsBudgetChars ?? 4000;
   const mode = args.mode === 'map' || args.mode === 'section' ? args.mode : 'search';
-  const scopes = docScopes(base, args.project);
+  const scopes = docScopes(base, args.project, projects);
   const scannedFiles = scopes.reduce((n, s) => n + s.idx.files.length, 0);
 
   if (mode === 'map') {

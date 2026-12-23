@@ -16,50 +16,39 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, posix, win32 } from 'node:path';
+import { presetProjects } from './contract.js';
+import { resolveDefaultTarget } from './projects.js';
 
-export const PLATFORM_MATRIX = {
-  desktop: {
-    platforms: ['win32'],
-    label: 'WinUI 3 / .NET 10 (x64)',
-  },
-  api: {
-    platforms: ['win32', 'darwin'],
-    label: 'ASP.NET Core 10',
-  },
-  'media:android': {
-    platforms: ['win32', 'darwin'],
-    label: 'Android (Gradle)',
-  },
-  'media:ios-klib': {
-    platforms: ['win32', 'darwin'],
-    label: 'iOS klib (Kotlin/Native)',
-  },
-  'media:ios-framework': {
-    platforms: ['darwin'],
-    label: 'iOS shared.framework (macOS only)',
-  },
-  'media:ios': {
-    platforms: ['darwin'],
-    label: 'iOS Simulator + Xcode (macOS only)',
-  },
-};
-
-export function capabilityKeyFor(projectKey, target = 'auto') {
-  if (projectKey === 'desktop') return 'desktop';
-  if (projectKey === 'api') return 'api';
-  if (projectKey === 'media') {
-    const t = String(target || 'auto');
-    if (t === 'ios') return 'media:ios';
-    if (t === 'ios-framework') return 'media:ios-framework';
-    if (t === 'ios-klib') return 'media:ios-klib';
-    return 'media:android';
+/**
+ * 能力矩阵不再写死：每个项目在自己的 `platforms` 里声明「目标 → 支持的宿主平台 + 标签」。
+ * 单目标项目用 `default` 键（能力键 = 项目 key），多目标项目的能力键 = `<项目key>:<目标>`。
+ */
+function matrixFrom(projects) {
+  const matrix = {};
+  for (const p of projects) {
+    for (const [target, spec] of Object.entries(p.platforms ?? {})) {
+      matrix[target === 'default' ? p.key : `${p.key}:${target}`] = spec;
+    }
   }
-  return projectKey;
+  return matrix;
 }
 
-export function isTargetSupported(projectKey, target = 'auto', platform = process.platform) {
-  const key = capabilityKeyFor(projectKey, target);
-  const spec = PLATFORM_MATRIX[key];
+/** 内置预设的能力矩阵（无 devloop.yml 时用）。 */
+export const PLATFORM_MATRIX = matrixFrom(presetProjects());
+
+export function capabilityKeyFor(projectKey, target = 'auto', projects = presetProjects(), platform = process.platform) {
+  const p = projects.find((x) => x.key === projectKey);
+  if (!p) return projectKey;
+  const targets = Object.keys(p.platforms ?? {});
+  if (targets.length <= 1) return p.key;
+  const t = String(target || 'auto');
+  const resolved = t === 'auto' ? resolveDefaultTarget(p, platform) : t;
+  return `${p.key}:${resolved}`;
+}
+
+export function isTargetSupported(projectKey, target = 'auto', platform = process.platform, projects = presetProjects()) {
+  const key = capabilityKeyFor(projectKey, target, projects, platform);
+  const spec = matrixFrom(projects)[key];
   if (!spec) {
     return {
       supported: false,
@@ -83,8 +72,8 @@ export function isTargetSupported(projectKey, target = 'auto', platform = proces
   };
 }
 
-export function availableBuildTargets(platform = process.platform) {
-  return Object.entries(PLATFORM_MATRIX).map(([key, spec]) => {
+export function availableBuildTargets(platform = process.platform, projects = presetProjects()) {
+  return Object.entries(matrixFrom(projects)).map(([key, spec]) => {
     const [project, target] = key.includes(':') ? key.split(':') : [key, 'default'];
     return {
       project,

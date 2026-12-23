@@ -2,12 +2,15 @@
 
 > **Kirara 多端开发流程编排插件** —— 为 `Kirara_Server_Studio`（Desktop）、`Kirara_Server-API`（API）、`Kirara_Media`（Android / iOS）提供标准化的开发、构建、UI 视觉验证、文档同步、跨模型交接与打包发布工具链。
 
+项目表不写死在代码里：工作区根放一份 `devloop.yml`，它就是**唯一真值**（项目、构建命令、平台矩阵、路由信号、文档规则、验证清单、发布流程都读它）；没有这份文件时回落到内置的 Kirara 三端预设。接新项目只写 YAML、零代码改动。
+
 同时支持 **DeepSeek Harness (DSH) 插件**（11 个原生工具）与 **Antigravity MCP Server**（10 个直调工具 + 2 个 Skills），并支持 Windows (`win32`) 与 macOS (`darwin`) 双平台协同。
 
 ---
 
 ## 核心特性
 
+- **声明式项目表（`devloop.yml`）**：工作区根的 `devloop.yml` 决定一切项目事实，改完即生效（按 mtime 缓存，不需要重启）；写坏了每个工具都会带着文件名与逐条原因报错，`npm run doctor` 的第 0 项检查也会报红。
 - **智能路由与分章检索**：`kirara_start` 自动判定 `docs`（纯文档免构建）/ `small` / `full` 路线；`kirara_docs` 支持 `map` / `search` / `section` 三模式按章按需读取，避免数百 KB 的技术文档撑爆上下文。
 - **三端确定性构建**：固化 Desktop（WinUI 3 / .NET 10）、API（.NET 10）、Media（KMP Android + iOS）的实测可用构建命令，自动识别当前操作系统并跳过不支持的目标（`skipped_unsupported_platform`）。
 - **UI 实时视觉闭环**：`kirara_ui` 与 `kirara_verify` 联动 Xcode / Android MCP（或 `simctl` / `adb` 兜底截图），强制执行「截图 → P0/P1 修改清单 → 重截复核」闭环。
@@ -24,7 +27,7 @@
 | --- | --- |
 | **Node.js >= 20** | 运行 MCP Server、安装脚本与测试 |
 | **DSH 0.2.x** | 插件宿主环境（`peerDependencies`: `@deepseek-ai/dsh-tools@^0.2.0-rc.2`） |
-| **Kirara 三端仓库** | 被编排的工作区（至少包含你需要开发的那一端） |
+| **Kirara 三端仓库** | 被编排的工作区（至少包含你需要开发的那一端）；也可以是任意仓库 + 工作区根的 `devloop.yml` |
 | **.NET 10 SDK + WinUI 3** | 构建 `desktop`（仅 Windows）与 `api` |
 | **JDK 17 + Android SDK** | 构建 `media` Android 端（`target=android`） |
 | **macOS + Xcode (Apple Silicon)** | 构建 `media` iOS 端（`ios-framework` / `ios` 模拟器截图） |
@@ -42,7 +45,7 @@
 
 ```bash
 npm run setup    # 等价于 node bin/kirara-setup.js
-npm run doctor   # 5 项只读自检（含 MCP stdio 握手与凭据就绪度检查）
+npm run doctor   # 7 项只读自检（第 0 项查 devloop.yml 合同；含 MCP stdio 握手与凭据就绪度检查）
 ```
 
 `setup` 会自动执行以下操作（写入前自动生成 `.bak` 备份）：
@@ -52,7 +55,7 @@ npm run doctor   # 5 项只读自检（含 MCP stdio 握手与凭据就绪度检
 4. 部署 `headless-ro` / `headless-docs` DSH Profile（自动从本机最新 `desktop-*` Profile 继承非密钥模型路由）。
 
 常用参数：
-- `--workspace <dir>`：显式指定 Kirara 三端仓库的父目录（默认自动探测）。
+- `--workspace <dir>`：显式指定工作区根（各项目仓库的父目录；默认自动探测）。
 - `--source-profile <name>`：指定要继承模型路由的 DSH Profile 名称。
 - `--dry-run`：仅预览变更，不写入文件。
 - `--strict`：配合 `--doctor` 使用，缺失 DSH 或 Profile 时返回非零退出码。
@@ -85,7 +88,7 @@ npm run doctor   # 5 项只读自检（含 MCP stdio 握手与凭据就绪度检
 #### 2. 启用并指向仓库
 
 1. 在插件页启用插件后，**完全退出并重启 DSH**（`dsh.profile.bundles` 仅在启动时加载），随后**新建会话**生效。
-2. 在所用 Profile 的 `cordis.patch.yml` 中显式指定 Kirara 三端仓库的**父目录**（防止桌面端默认 CWD 指向 profile 目录导致找不到仓库）：
+2. 在所用 Profile 的 `cordis.patch.yml` 中显式指定工作区根（各项目仓库的**父目录**，防止桌面端默认 CWD 指向 profile 目录导致找不到仓库）：
 
 ```yaml
 - id: kirara-dev
@@ -104,9 +107,9 @@ npm run doctor   # 5 项只读自检（含 MCP stdio 握手与凭据就绪度检
 | 阶段 | 工具 | 核心职责 |
 | --- | --- | --- |
 | **路由与画像** | `kirara_start` | 任务入口。判定 `docs` / `small` / `full` 模式与涉及端，输出文档线索、构建命令与执行路线；支持 `handoff=true` 走外协路线 |
-| | `kirara_profile` | 返回三端技术栈画像、构建命令、硬约束，并自动执行文档路径死链自检 |
+| | `kirara_profile` | 返回工作区各项目的技术栈画像、构建命令、硬约束（并标明读的是 `devloop.yml` 还是内置预设），并自动执行文档路径死链自检 |
 | **文档检索** | `kirara_docs` | 分章文档检索引擎：`mode=map`（目录与结构审计）、`mode=search`（加权关键词检索）、`mode=section`（按编号或锚点精读单节） |
-| **构建与视觉** | `kirara_build` | 执行真实构建并返回退出码、耗时与错误摘要。`media` 支持 `target`: `auto` / `android` / `ios-klib` / `ios-framework` / `ios`（含模拟器截图） |
+| **构建与视觉** | `kirara_build` | 执行真实构建并返回退出码、耗时与错误摘要。`target` 的合法值由项目自己声明（内置预设里 `media` 是 `auto` / `android` / `ios-klib` / `ios-framework` / `ios`，其余项目只有 `auto` / `default`）；`kirara_start` 会列出多目标项目的目标名，未知目标报错并列出合法值 |
 | | `kirara_ui` | 实时视觉迭代环：`plan`（探测可用 MCP/设备）→ `shot`（快速截图取证）→ `review`（记录/清空 P0/P1 问题）→ `status` |
 | | `kirara_verify` | 生成分步真机验收清单；传入截图路径时生成 `acceptance` 或 `ui-design`（P0/P1 修改建议）视觉复核协议 |
 | **文档与收尾** | `kirara_docsync` | 判定改动类型（`feature` / `fix` / `ui` / `docs` / `chore`），给出精确的章节修改位置、`frontmatter.files` 补全与 `99-变更记录` 插入计划 |
@@ -222,6 +225,33 @@ Antigravity: 输入 /kirara-dsh
 | `media:ios-klib` | ✅ | ✅ | 跨平台 KMP iOS klib 编译门禁 |
 | `media:ios-framework` / `media:ios` | ⏭️ 跳过 | ✅ | 链接 framework / 运行 `iosApp/run-simulator.sh` 并截图 |
 
+> 上表是**内置预设**的矩阵。工作区根有 `devloop.yml` 时，每个项目自己声明 `platforms`，整表替换它。
+
+---
+
+## 用 `devloop.yml` 接入新项目
+
+工作区根放一份 `devloop.yml`（`version: 1`），它就是**唯一真值**：项目表、构建命令、平台矩阵、路由信号、文档同步规则、验证清单、发布流程全部读它；没有这份文件时才回落到内置的 Kirara 三端预设。
+
+```yaml
+version: 1
+projects:
+  my_app:
+    dir: my_app
+    title: My App
+    build: { cmd: npm, args: [run, build] }
+    platforms:
+      default: { platforms: [darwin, linux, win32], label: Node 20 }
+    route: { repo: 'my[_\s-]*app', signals: 'my_app|前端' }
+    docs: [docs/guide.md]
+```
+
+- 必填只有 `dir` / `title` / `build` / `platforms`，其余按需写。完整字段、正则写法、占位符与校验规则见[架构文档](docs/architecture.md)；可直接复制的完整样例见 [`docs/examples/devloop.yml`](docs/examples/devloop.yml)。
+- 单目标项目用 `default` 键；多目标项目给每个目标起名（`kirara_build` 的 `target` 就取这些名字），再用 `defaultTarget` 指定默认目标（可以按宿主平台分别给）。
+- 有 `devloop.yml` 时内置预设**整表被遮蔽** —— 想继续编排 Kirara 三端，把它们也写进合同（样例文件就是这么一份）。
+- 改完即生效（按 mtime + 文件大小缓存，不需要重启）。写坏了，每个工具都会带着文件名与逐条原因报错，`npm run doctor` 的第 0 项检查也会报红。
+- 工具的 `project` / `target` 参数不再有 schema 枚举，合法值由合同决定；填错会在运行期报错并列出合法值。
+
 ---
 
 ## 配置项（`cordis.patch.yml`）
@@ -230,14 +260,14 @@ Antigravity: 输入 /kirara-dsh
 
 | 配置键 | 默认值 | 说明 |
 | --- | --- | --- |
-| `workspaceRoot` | `''` | 三端仓库父目录（留空依次回退 `DSH_WORKSPACE`、CWD） |
+| `workspaceRoot` | `''` | 工作区根（各项目仓库的父目录；留空依次回退 `DSH_WORKSPACE`、CWD） |
 | `buildTimeoutMs` | `1200000` | 单次构建超时（毫秒，默认 20 分钟） |
 | `buildLogTailLines` | `25` | 构建日志回传尾部行数 |
 | `buildBudgetChars` | `5000` | `kirara_build` 返回总字符预算（优先保留 `errors`） |
 | `docsBudgetChars` | `4000` | `kirara_docs` 返回总字符预算（默认命中 12 行，每行 200 字符） |
 | `textBudgetChars` | `2400` | 叙述型工具（`start` / `profile` / `verify` / `summary` / `handoff`）字符预算 |
 | `releaseOutputDir` | `''` | 发布产物输出目录（留空则输出至系统桌面） |
-| `uiLoopDir` | `''` | `kirara_ui` 截图与状态目录（默认 `<Kirara_Media>/iosApp/.tmp/ui-loop`） |
+| `uiLoopDir` | `''` | `kirara_ui` 截图与状态目录（默认 `<声明 uiLoop 的项目目录>/<uiLoop.dir>`；内置预设里是 `<Kirara_Media>/iosApp/.tmp/ui-loop`） |
 | `uiMcpServer` / `Command` / `Args` | `''` | 可选：由插件代为注册的设备控制 MCP 配置 |
 | `handoffDir` | `''` | 交接目录（默认 `<workspaceRoot>/.kirara-dev/handoff`） |
 
@@ -259,7 +289,8 @@ Antigravity: 输入 /kirara-dsh
 
 ## 延伸文档
 
-- [架构与项目画像](docs/architecture.md) —— 11 个工具的实现细节、分章文档层、路由信号与前缀缓存预算设计
+- [架构与项目画像](docs/architecture.md) —— 11 个工具的实现细节、`devloop.yml` 合同、分章文档层、路由信号与前缀缓存预算设计
+- [`devloop.yml` 合同样例](docs/examples/devloop.yml) —— 四项目完整合同（desktop / api / media / server_app），可整份复制后按需删改
 - [外部强模型交接](docs/handoff.md) —— `brief.md` 九节规范、回执契约与异常恢复机制
 - [分章文档写作规范](docs/doc-conventions.md) —— 目录编号、`frontmatter`、锚点与结构审计规则
 - [自更新机制说明](docs/self-update.md) —— 热重载状态机、产物存储与回滚边界

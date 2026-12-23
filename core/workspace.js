@@ -7,8 +7,10 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync,
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, posix, relative, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { contractRepoDirs, DEVLOOP_FILE, presetRepoNames } from './contract.js';
 
-export const KNOWN_REPOS = ['Kirara_Server_Studio', 'Kirara_Server-API', 'Kirara_Media'];
+/** 内置预设登记的仓库目录名；某个目录自己的 devloop.yml 另算（见 knownRepoNames）。 */
+export const KNOWN_REPOS = presetRepoNames();
 export const WORKSPACE_CONFIG_FILE = '.kirara-workspace.json';
 export const USER_CONFIG_DIR = '.kirara-dev';
 export const USER_CONFIG_FILE = 'config.json';
@@ -119,10 +121,18 @@ export function loadWorkspaceConfig(rootDir) {
   return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
 }
 
+/** 某个目录下「算作本工作区仓库」的名字集合（小写）：内置预设 ∪ 该目录自己的 devloop.yml 声明。 */
+function knownRepoNames(dir) {
+  const declared = contractRepoDirs(dir);
+  if (!declared.length) return KNOWN_REPOS_LOWER;
+  return new Set([...KNOWN_REPOS_LOWER, ...declared.map((d) => d.toLowerCase())]);
+}
+
 function listKnownRepoChildren(dir) {
   try {
+    const known = knownRepoNames(dir);
     const entries = readdirSync(dir, { withFileTypes: true });
-    return entries.filter((e) => e.isDirectory() && KNOWN_REPOS_LOWER.has(e.name.toLowerCase())).map((e) => e.name);
+    return entries.filter((e) => e.isDirectory() && known.has(e.name.toLowerCase())).map((e) => e.name);
   } catch {
     return [];
   }
@@ -177,13 +187,14 @@ export function writeUserWorkspaceConfig(workspaceRoot, options = {}) {
 }
 
 /**
- * Check whether `dir` itself has `.kirara-workspace.json` or any Kirara sub-repo directory.
+ * Check whether `dir` itself has `.kirara-workspace.json` / `devloop.yml` or any declared sub-repo directory.
  */
 export function hasKiraraWorkspaceMarker(dir) {
   if (!dir || !isDir(dir)) return false;
   if (existsSync(join(dir, WORKSPACE_CONFIG_FILE))) return true;
+  if (existsSync(join(dir, DEVLOOP_FILE))) return true;
   if (listKnownRepoChildren(dir).length >= 1) return true;
-  if (KNOWN_REPOS_LOWER.has(baseNameOf(dir).toLowerCase())) return true;
+  if (knownRepoNames(dir).has(baseNameOf(dir).toLowerCase())) return true;
   return false;
 }
 
@@ -208,7 +219,7 @@ export function probeKiraraRoot(startPath, platform = process.platform) {
     if (children.length === 1 && !singleRepoParent) {
       singleRepoParent = cur;
     }
-    if (!singleRepoParent && KNOWN_REPOS_LOWER.has(baseNameOf(cur).toLowerCase())) {
+    if (!singleRepoParent && knownRepoNames(cur).has(baseNameOf(cur).toLowerCase())) {
       singleRepoParent = pathMod.dirname(cur);
     }
     const parent = pathMod.dirname(cur);
@@ -244,9 +255,9 @@ export function resolveWorkspaceRootDetailed(options = {}) {
     const resolved = pathMod.resolve(raw);
     if (hasKiraraWorkspaceMarker(resolved)) return resolved;
     warnings.push(
-      `${label} 指向的 ${resolved} 下没有 ${WORKSPACE_CONFIG_FILE}，也没有任何已知子仓库（${KNOWN_REPOS.join(' / ')}）；` +
-        '已跳过它继续往下找。要让它生效，在该目录放一份 .kirara-workspace.json' +
-        '（node bin/kirara-setup.js --write-workspace-config）。',
+      `${label} 指向的 ${resolved} 下没有 ${WORKSPACE_CONFIG_FILE} / ${DEVLOOP_FILE}，也没有任何已知子仓库（${KNOWN_REPOS.join(' / ')}）；` +
+        `已跳过它继续往下找。要让它生效，在该目录放一份 ${WORKSPACE_CONFIG_FILE}` +
+        '（node bin/kirara-setup.js --write-workspace-config）或 devloop.yml。',
     );
     rejected.push({ label, path: resolved });
     return '';

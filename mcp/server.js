@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { createStdioTransport } from './protocol.js';
 import { defaultLogger } from '../core/logger.js';
 import { resolveWorkspaceRoot, readJsonUtf8 } from '../core/workspace.js';
+import { findProject, unknownProjectMessage } from '../core/projects.js';
 import { executeProfile } from '../core/profile.js';
 import { executeDocs } from '../core/docs.js';
 import { executeStart } from '../core/route.js';
@@ -70,14 +71,13 @@ export const MCP_TOOLS = [
   {
     name: 'kirara_profile',
     description:
-      'Inspect Kirara multi-repo workspace profile (desktop / api / media), checkout status, platform capabilities, and doc audit issues.',
+      'Inspect the multi-repo workspace profile (every sub-project this workspace declares), checkout status, platform capabilities, and doc audit issues.',
     inputSchema: {
       type: 'object',
       properties: {
         project: {
           type: 'string',
-          enum: ['desktop', 'api', 'media'],
-          description: 'Optional subproject filter.',
+          description: 'Optional subproject filter (a project key of this workspace).',
         },
       },
       additionalProperties: false,
@@ -92,7 +92,7 @@ export const MCP_TOOLS = [
       type: 'object',
       properties: {
         mode: { type: 'string', enum: ['map', 'search', 'section'] },
-        project: { type: 'string', enum: ['desktop', 'api', 'media'] },
+        project: { type: 'string', description: 'Optional: restrict to one sub-project (a project key of this workspace).' },
         keywords: { type: 'array', items: { type: 'string' } },
         chapter: { type: 'string' },
         section: { type: 'string' },
@@ -106,7 +106,7 @@ export const MCP_TOOLS = [
   {
     name: 'kirara_start',
     description:
-      'Route a Kirara development request across desktop/api/media (mode=docs|small|full|auto) and list target docs & build commands.',
+      'Route a development request across the sub-projects this workspace declares (mode=docs|small|full|auto) and list target docs & build commands.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -123,12 +123,15 @@ export const MCP_TOOLS = [
   {
     name: 'kirara_build',
     description:
-      'Run deterministic build for desktop / api / media. Automatically skips targets unsupported on the current OS with status=skipped_unsupported_platform.',
+      "Run the project's declared build. Automatically skips targets unsupported on the current OS with status=skipped_unsupported_platform.",
     inputSchema: {
       type: 'object',
       properties: {
-        project: { type: 'string', enum: ['desktop', 'api', 'media'] },
-        target: { type: 'string', enum: ['auto', 'android', 'ios-klib', 'ios-framework', 'ios'] },
+        project: { type: 'string', description: 'Which sub-project to build (a project key of this workspace).' },
+        target: {
+          type: 'string',
+          description: 'auto (default) or a target name declared by the project; an unknown target fails with the valid ones.',
+        },
       },
       required: ['project'],
       additionalProperties: false,
@@ -138,7 +141,7 @@ export const MCP_TOOLS = [
   {
     name: 'kirara_docsync',
     description:
-      'Determine which Kirara technical stack docs need updating based on changed file paths and feature description.',
+      "Determine which of this workspace's technical stack docs need updating based on changed file paths and feature description.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -161,8 +164,7 @@ export const MCP_TOOLS = [
       properties: {
         project: {
           type: 'string',
-          enum: ['desktop', 'api', 'media'],
-          description: 'Which sub-project to collect release notes for.',
+          description: 'Which sub-project to collect release notes for (a project key of this workspace).',
         },
         version: {
           type: 'string',
@@ -175,7 +177,7 @@ export const MCP_TOOLS = [
         bump: {
           type: 'string',
           enum: ['none', 'patch', 'minor', 'major'],
-          description: 'Optional bump rule when version is omitted (api: patch, others: none).',
+          description: "Optional bump rule when version is omitted. Defaults to the project's own declared rule.",
         },
       },
       required: ['project'],
@@ -187,8 +189,10 @@ export const MCP_TOOLS = [
       if (unknownKeys.length > 0) {
         return { ok: false, error: `Unknown argument(s): ${unknownKeys.join(', ')}` };
       }
-      if (!['desktop', 'api', 'media'].includes(args?.project)) {
-        return { ok: false, error: 'Invalid or missing "project": must be one of desktop, api, media.' };
+      // project 的合法值由工作区合同决定，所以是运行时校验（报错时列出当前工作区的 key），不是 schema 枚举。
+      const root = resolveWorkspaceRoot(opts);
+      if (!findProject(args?.project, root)) {
+        return { ok: false, error: unknownProjectMessage(args?.project, root) };
       }
       if (args?.bump !== undefined && !['none', 'patch', 'minor', 'major'].includes(args.bump)) {
         return { ok: false, error: 'Invalid "bump": must be one of none, patch, minor, major.' };

@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
-import { PROJECTS, findProject, powershellArgs, powershellExe, projectDir } from './projects.js';
+import { findProject, getProjects, powershellArgs, powershellExe, projectDir, unknownProjectMessage } from './projects.js';
 import { docsForProject } from './docs.js';
 import { runProcess } from './platform.js';
 import { clampLine, clampText, extractErrors, tail } from './budget.js';
@@ -635,7 +635,7 @@ export async function executeReleaseNotes(args, opts = {}) {
   const base = resolveWorkspaceRoot(opts);
   const notesMaxCommits = opts.releaseNotesMaxCommits ?? 40;
   const notesMaxFiles = opts.releaseNotesMaxFiles ?? 25;
-  const p = findProject(args.project);
+  const p = findProject(args.project, base);
   const warnings = [];
   const skeleton = {
     project: p ? p.key : String(args.project ?? ''),
@@ -659,9 +659,7 @@ export async function executeReleaseNotes(args, opts = {}) {
     nextAction: '',
   };
   if (!p) {
-    warnings.push(
-      '未知子项目：' + String(args.project ?? '') + '（可选：' + PROJECTS.map((x) => x.key).join(', ') + '）',
-    );
+    warnings.push(unknownProjectMessage(args.project, base));
     return { ...skeleton, warnings, nextAction: '用正确的 project 重试。' };
   }
   const rel = p.release ?? {};
@@ -821,7 +819,7 @@ export async function executeRelease(args, opts = {}) {
   const releaseBudget = opts.releaseBudgetChars ?? 3000;
   const logTailLines = opts.buildLogTailLines ?? 25;
   const buildLineChars = opts.buildLogLineChars ?? 300;
-  const p = findProject(args.project);
+  const p = findProject(args.project, base);
   const blockers = [];
   const gate = [];
   const warnings = [];
@@ -833,9 +831,7 @@ export async function executeRelease(args, opts = {}) {
       bump: 'none',
       dryRun: args.dryRun === true,
       blocked: true,
-      blockers: [
-        '未知子项目：' + String(args.project ?? '') + '（可选：' + PROJECTS.map((x) => x.key).join(', ') + '）',
-      ],
+      blockers: [unknownProjectMessage(args.project, base)],
       warnings,
       steps: [],
       ok: false,
@@ -849,6 +845,15 @@ export async function executeRelease(args, opts = {}) {
   const dir = projectDir(base, p);
   const dryRun = args.dryRun === true;
   const force = args.force === true;
+
+  // 没有登记发布脚本、也不是 Docker 打包的项目：发布流程根本不存在。
+  // 不拦住的话 buildReleasePlan 会去跑 `powershell -File undefined`，失败信息与原因毫无关系。
+  if (!rel.publish?.script && rel.package?.mode !== 'docker-tar') {
+    blockers.push(
+      '该项目没有登记可执行的发布流程（devloop.yml 的 release.publish.script 或 release.package.mode: docker-tar）：' +
+        '只能出发布说明素材（kirara_release_notes），不能打包发布。',
+    );
+  }
 
   if (!existsSync(dir)) blockers.push('子项目目录不存在：' + dir);
 

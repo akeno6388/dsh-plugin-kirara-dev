@@ -2,12 +2,12 @@
  * Closing summary generator (kirara_summary).
  */
 
-import { findProject } from './projects.js';
+import { getProjects, resolveBase, uiLoopProject } from './projects.js';
 import { UI_HINTS } from './route.js';
 import { readUiLoopSummary } from './ui.js';
 
 export function executeSummary(args = {}, opts = {}) {
-  const base = opts.workspaceRoot;
+  const base = resolveBase(opts);
   const full = args.mode === 'full';
   const docsOnly = args.mode === 'docs';
   const modeNote = docsOnly
@@ -22,14 +22,22 @@ export function executeSummary(args = {}, opts = {}) {
       UI_HINTS.test((Array.isArray(args.changes) ? args.changes : []).join(' ')));
   const loopRisk = [];
   if (uiTouched) {
-    const loop = readUiLoopSummary(base, findProject('media'), opts.uiLoopDir);
-    if (loop.shots === 0) {
-      loopRisk.push('本轮没有任何视觉环证据（kirara_ui）：若确实改到界面，先 shot + review 看过再写总结');
-    } else if (!loop.closed) {
+    const uiProject = uiLoopProject(getProjects(base));
+    if (!uiProject) {
       loopRisk.push(
-        `视觉环未闭环：截图 ${loop.shots} 张 / 迭代 ${loop.iterations} 轮 / 未修 ${loop.openIssues.length} 条` +
-          ' —— 未修项清空之前不要写「已完成」',
+        '本轮命中界面/交互信号，但当前工作区没有登记 uiLoop 的端：无法检查视觉环证据，' +
+          '请用 kirara_verify(purpose="ui-design") 走截图复核',
       );
+    } else {
+      const loop = readUiLoopSummary(base, uiProject, opts.uiLoopDir);
+      if (loop.shots === 0) {
+        loopRisk.push('本轮没有任何视觉环证据（kirara_ui）：若确实改到界面，先 shot + review 看过再写总结');
+      } else if (!loop.closed) {
+        loopRisk.push(
+          `视觉环未闭环：截图 ${loop.shots} 张 / 迭代 ${loop.iterations} 轮 / 未修 ${loop.openIssues.length} 条` +
+            ' —— 未修项清空之前不要写「已完成」',
+        );
+      }
     }
   }
   // kirara_handoff(close) 的 openIssues（截图重复 / 回执与复跑不符 / blocked 缺 blockedBy 等）

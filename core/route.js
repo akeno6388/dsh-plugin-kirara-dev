@@ -1,35 +1,41 @@
 /**
  * Request routing (kirara_start / resolveRoute) with KIRARA_CALLER anti-reentrancy guard.
+ *
+ * 仓库信号、数据库阻塞决策、真机决策、iOS/UI 能力位都来自合同（devloop.yml / 内置预设），
+ * 这里不再写死 desktop / api / media。
  */
 
 import { docsForProject } from './docs.js';
 import { pickDocTargets } from './docsync.js';
-import { buildLineFor, findProject, IOS_SIGNALS, PROJECTS } from './projects.js';
+import {
+  buildLineFor,
+  buildTargets,
+  getProjects,
+  IOS_SIGNALS,
+  PROJECTS,
+  resolveBase,
+  resolveDefaultTarget,
+  targetStep,
+} from './projects.js';
 
 export { IOS_SIGNALS };
 
-export const EXPLICIT_REPO_SIGNALS = [
-  { key: 'desktop', re: /kirara[_\s-]*(?:server[_\s-]*)?studio/i },
-  { key: 'api', re: /kirara[_\s-]*(?:server[_\s-]*)?api/i },
-  { key: 'media', re: /kirara[_\s-]*media/i },
-];
+/** 合同里的路由信号 → `{ explicit: [{key, re}], route: [{key, re, ui?}] }`。 */
+function signalsFrom(projects) {
+  const explicit = [];
+  const route = [];
+  for (const p of projects) {
+    if (p.route?.repo) explicit.push({ key: p.key, re: p.route.repo });
+    if (p.route?.signals) {
+      route.push({ key: p.key, re: p.route.signals, ...(p.route.ui ? { ui: p.route.ui } : {}) });
+    }
+  }
+  return { explicit, route };
+}
 
-export const ROUTE_SIGNALS = [
-  {
-    re: /winui|桌面|客户端|方案|令牌|实例|webview2|rdp|openvpn|jellyfin|界面|xaml|首页|评论|任务栏|托盘/i,
-    key: 'desktop',
-    ui: /评论|首页|界面|xaml|托盘|任务栏/i,
-  },
-  {
-    re: /api|接口|服务端|后端|数据库|postgres|controller|signalr|minio|redis|aspire|迁移|sql|jwt|鉴权/i,
-    key: 'api',
-  },
-  {
-    re: /android|安卓|手机|apk|compose|kotlin|gradle|\bios\b|iphone|ipad|xcode|swiftui|simctl|wkwebview|模拟器|双端/i,
-    key: 'media',
-    ui: IOS_SIGNALS,
-  },
-];
+/** 内置预设的路由信号（导出只为兼容旧引用；实际路由走 routeRequest 的 projects 参数）。 */
+export const EXPLICIT_REPO_SIGNALS = signalsFrom(PROJECTS).explicit;
+export const ROUTE_SIGNALS = signalsFrom(PROJECTS).route;
 
 export const UI_HINTS =
   /界面|视觉|渲染|布局|样式|配色|颜色|主题|暗色|深色|亮色|夜间|外观|字体|图标|动画|过渡|交互|开关|弹窗|按钮|菜单|页面|设置页|首页|详情页|标签页|列表页|截图|xaml|theme|dark|light|appearance/i;
@@ -62,9 +68,10 @@ export function isDocsOnlyText(s) {
  * 「删除旧的文档章节并同步 README」这类请求当时既不 blocked 也不带任何 decision，
  * brief 里只写一句「免构建、免实机验证」。
  */
-function collectBlocking(s) {
+function collectBlocking(s, projects) {
   const reasons = [];
   const decisions = [];
+  const keys = [];
   if (DESTRUCTIVE_SIGNALS.test(s)) {
     reasons.push('命中破坏性/不可逆操作关键词');
     decisions.push({
@@ -77,54 +84,88 @@ function collectBlocking(s) {
       recommend: '补充上述细节后确认',
     });
   }
-  const dbChange = DB_ACTION.test(s) && DB_OBJECT.test(s);
-  if (dbChange) {
+  // 数据库结构变更：动作 + 数据对象同时出现，且命中某个项目自己声明的 route.db。
+  const dbHits = projects.filter((p) => p.route?.db?.action?.test(s) && p.route?.db?.object?.test(s));
+  if (dbHits.length) {
     reasons.push('命中数据库结构变更（变更动作 + 数据对象同时出现）');
+    for (const p of dbHits) keys.push(p.key);
+    const db = dbHits[0].route;
     decisions.push({
       id: 'schema',
       blocking: true,
-      question:
-        '涉及数据库结构变更。已核实（1.8.6 起）：启动自动迁移已移除（不再调用 MigrateAsync），' +
-        '生产库 __EFMigrationsHistory 已删除；生效路径只有手动幂等 SQL —— ' +
-        'docs/sql/init.sql（新库）+ 根目录 upgrade_vN_*.sql（旧库），Infrastructure/Migrations/ 仅作历史参考。' +
-        '请补齐：① 改哪张表、哪些列（列名/类型/可空/默认值）？ ② init.sql 与 upgrade_vN_*.sql 是否都要同步更新？',
-      options: [
-        '确认：init.sql + upgrade_vN_*.sql 两份都改（新库/旧库都覆盖）',
-        '只要 upgrade_vN_*.sql（生产库已存在）',
-        '暂不改表结构',
-      ],
-      recommend: '确认：init.sql + upgrade_vN_*.sql 两份都改（新库/旧库都覆盖）',
+      question: db.dbQuestion,
+      options: [...db.dbOptions],
+      recommend: db.dbRecommend,
     });
   }
-  return { reasons, decisions, dbChange };
+  return { reasons, decisions, dbChange: dbHits.length > 0, keys };
+}
+
+/**
+ * 声明了 ios 的项目有哪几「端」：主线构建目标（step=build）+ 全量自检目标（step=script）。
+ * 内置预设的 media 因此是 ['android', 'ios']；合同里若只有 iOS 侧就不会凭空多出一个 android。
+ */
+function sidesOf(p) {
+  return buildTargets(p).filter((t) => {
+    const step = targetStep(p, t);
+    return step === 'build' || step === 'script';
+  });
+}
+
+/** 项目声明的构建目标名（单目标项目只有 'default'）—— kirara_build 的 target 参数只认这些。 */
+export function targetNamesOf(p) {
+  const names = buildTargets(p);
+  return names.length ? names : ['default'];
+}
+
+/** iOS 侧的目标名：klib 门禁 / 只能 macOS 跑的目标 / 一条命令出截图判定的全量自检。 */
+function iosTargetsOf(p) {
+  const names = buildTargets(p);
+  const gate = names.find((t) => targetStep(p, t) === 'klib') ?? names[0] ?? 'default';
+  const macOnly = names.filter((t) => {
+    const hosts = p.platforms?.[t]?.platforms ?? [];
+    return hosts.length === 1 && hosts[0] === 'darwin';
+  });
+  const full = names.find((t) => targetStep(p, t) === 'script') ?? macOnly.at(-1) ?? names.at(-1) ?? gate;
+  return { names, gate, macOnly, full };
 }
 
 export function routeRequest(text, opts = {}) {
   const small = opts.small === true;
+  const projects = opts.projects ?? PROJECTS;
+  const byKey = new Map(projects.map((p) => [p.key, p]));
+  const { explicit, route } = signalsFrom(projects);
   const s = String(text || '');
   const keys = new Set();
   const interactionKeys = new Set();
-  for (const sig of EXPLICIT_REPO_SIGNALS) {
+  // 每个端命中的界面/交互信号原文 —— 判定依据里回显它，而不是写死一句「@/评论类」。
+  const interactionHits = new Map();
+  const noteUiHit = (sig) => {
+    interactionKeys.add(sig.key);
+    if (!interactionHits.has(sig.key)) interactionHits.set(sig.key, s.match(sig.ui)?.[0] ?? '');
+  };
+  for (const sig of explicit) {
     if (sig.re.test(s)) keys.add(sig.key);
   }
   if (keys.size > 0) {
-    for (const sig of ROUTE_SIGNALS) {
-      if (keys.has(sig.key) && sig.ui?.test(s)) interactionKeys.add(sig.key);
+    for (const sig of route) {
+      if (keys.has(sig.key) && sig.ui?.test(s)) noteUiHit(sig);
     }
   } else {
-    for (const sig of ROUTE_SIGNALS) {
+    for (const sig of route) {
       if (!sig.re.test(s)) continue;
       keys.add(sig.key);
-      if (sig.ui?.test(s)) interactionKeys.add(sig.key);
+      if (sig.ui?.test(s)) noteUiHit(sig);
     }
   }
   const signalMatched = keys.size > 0;
-  if (keys.size === 0) keys.add('desktop');
+  // 没有任何信号命中：默认落到第一个项目（只有一个项目时就是它）。
+  if (keys.size === 0 && projects.length) keys.add(projects[0].key);
 
   const reasons = [];
   const decisions = [];
-  const blocking = collectBlocking(s);
-  if (blocking.dbChange) keys.add('api');
+  const blocking = collectBlocking(s, projects);
+  for (const k of blocking.keys) keys.add(k);
 
   const uiByHints = UI_HINTS.test(s);
   const uiBySignals = interactionKeys.size > 0;
@@ -138,7 +179,7 @@ export function routeRequest(text, opts = {}) {
         ? '显式声明为纯文档变更（mode=docs）'
         : '命中纯文档变更（文档对象 ∧（文档动作 ∨ 文档结构词）∧ 无代码对象）—— 不产生代码变更 ⇒ 免构建、免实机验证',
     ];
-    const docKeys = signalMatched ? [...keys] : PROJECTS.map((p) => p.key);
+    const docKeys = signalMatched ? [...keys] : projects.map((p) => p.key);
     return {
       keys: docKeys,
       decisions: blocking.decisions,
@@ -158,7 +199,7 @@ export function routeRequest(text, opts = {}) {
       uiByHints
         ? '命中界面/视觉关键词（构建通过 ≠ 效果正确）'
         : uiBySignals
-          ? `命中 ${[...interactionKeys].join('/')} 端的交互功能关键词（${s.match(INTERACTION_SIGNALS)?.[0] ?? '@/评论类'}）—— 构建通过 ≠ 业务正确`
+          ? `命中 ${[...interactionKeys].join('/')} 端的交互功能关键词（${[...interactionKeys].map((k) => interactionHits.get(k)).filter(Boolean).join(' / ')}）—— 构建通过 ≠ 业务正确`
           : '命中交互/社交功能关键词（构建通过 ≠ 效果正确）',
     );
   }
@@ -166,8 +207,11 @@ export function routeRequest(text, opts = {}) {
   reasons.push(...blocking.reasons);
   decisions.push(...blocking.decisions);
 
-  const deviceRequired = uiChange || keys.has('media');
-  const iosFocus = keys.has('media') && IOS_SIGNALS.test(s);
+  // 能力位：声明了真机决策（device）/ iOS 侧（ios）的端。
+  const deviceKeys = [...keys].filter((k) => byKey.get(k)?.device);
+  const iosKeys = [...keys].filter((k) => byKey.get(k)?.ios);
+  const deviceRequired = uiChange || deviceKeys.length > 0;
+  const iosFocus = iosKeys.length > 0 && IOS_SIGNALS.test(s);
 
   if (uiChange && !small) {
     decisions.push({
@@ -194,22 +238,19 @@ export function routeRequest(text, opts = {}) {
       recommend: '先用实时视觉环（kirara_ui：plan → shot → 改 → review），收敛后再跑一次全量自检',
     });
   }
-  if (!small && keys.has('media') && !iosFocus) {
-    decisions.push({
-      id: 'device',
-      blocking: false,
-      question: 'Android 端改动需要真机验证，本次是现在跑真机还是先出测试清单等你方便时跑？',
-      options: ['先出测试清单', '现在就实机验证'],
-      recommend: '先出测试清单',
-    });
+  if (!small && !iosFocus) {
+    for (const k of deviceKeys) {
+      decisions.push({ id: 'device', blocking: false, ...byKey.get(k).device });
+    }
   }
   return { keys: [...keys], decisions, deviceRequired, reasons, uiChange, iosFocus, docsOnly: false, handoffIntent: HANDOFF_SIGNALS.test(s) };
 }
 
-export function resolveRoute(request, modeArg) {
+export function resolveRoute(request, modeArg, opts = {}) {
+  const projects = opts.projects ?? PROJECTS;
   const wanted = String(modeArg || 'auto').trim() || 'auto';
   const wantAuto = wanted === 'auto';
-  const probe = routeRequest(request, { docs: wanted === 'docs' });
+  const probe = routeRequest(request, { docs: wanted === 'docs', projects });
   const blocked = probe.decisions.some((d) => d.blocking);
   const mode = wantAuto
     ? probe.docsOnly
@@ -222,9 +263,9 @@ export function resolveRoute(request, modeArg) {
       : 'full';
   const small = mode === 'small';
   const docsOnly = mode === 'docs';
-  const final = small ? routeRequest(request, { small: true }) : probe;
+  const final = small ? routeRequest(request, { small: true, projects }) : probe;
   const keys = final.keys;
-  const iosFocus = final.iosFocus === true && keys.includes('media');
+  const iosFocus = final.iosFocus === true && keys.some((k) => projects.some((p) => p.key === k && p.ios));
   const modeWhy = wantAuto
     ? docsOnly
       ? '自动判定：请求只涉及文档编写/同步（文档动作 ∧ 文档对象，且无代码对象）⇒ 免构建、免实机验证。'
@@ -266,7 +307,10 @@ export function resolveRoute(request, modeArg) {
  * Enforces `KIRARA_CALLER=antigravity` anti-reentrancy by forcing `handoff=false`.
  */
 export function executeStart(args = {}, opts = {}) {
-  const base = opts.workspaceRoot;
+  const base = resolveBase(opts);
+  const projects = getProjects(base);
+  const byKey = new Map(projects.map((p) => [p.key, p]));
+  const uiProject = projects.find((p) => p.uiLoop) ?? null;
   const docsyncMaxTargets = opts.docsyncMaxTargets ?? 4;
   const platform = opts.platform || process.platform;
   const caller = String(opts.caller ?? process.env.KIRARA_CALLER ?? '').trim().toLowerCase();
@@ -286,7 +330,7 @@ export function executeStart(args = {}, opts = {}) {
           ' 需要自动判定时用 detail="full"（默认）。',
       };
     }
-    const route = resolveRoute(request, args.mode);
+    const route = resolveRoute(request, args.mode, { projects });
     const smallRoute = args.mode === 'small';
     const docsRoute = args.mode === 'docs';
     const keys = route.keys;
@@ -308,16 +352,16 @@ export function executeStart(args = {}, opts = {}) {
       '收尾：close 收回执 → kirara_docsync → kirara_verify → 需要时 kirara_release → kirara_summary',
     ];
 
-    const routeTargets = keys.map((k) => {
-      const p = findProject(k);
+    const routeTargets = keys.map((k) => byKey.get(k)).filter(Boolean).map((p) => {
       return {
         key: p.key,
         title: p.title,
         dir: p.dir,
         buildLine: buildLineFor(p, platform),
+        buildTargets: targetNamesOf(p),
         apk: p.apk ?? null,
         constraints: p.constraints,
-        ...(p.ios ? { platforms: ['android', 'ios'], iosTargets: p.ios.targets } : {}),
+        ...(p.ios ? { platforms: sidesOf(p), iosTargets: p.ios.targets } : {}),
       };
     });
 
@@ -334,20 +378,23 @@ export function executeStart(args = {}, opts = {}) {
             `解读：用 kirara_docs 检索相关文档，确认现状与影响面（端：${keys.join(', ')}）`,
             decisions.length ? '定路线：先 ask_user_question 挂起拍板，得到答复后再继续' : '定路线：无需拍板，直接进入开发',
             '开发：按各端约束改代码（约束见 kirara_profile）',
-            ...(route.uiChange && keys.includes('media')
+            ...(route.uiChange && uiProject && keys.includes(uiProject.key)
               ? [
                   route.iosFocus
-                    ? 'UI 内环（先做）：kirara_ui(action="plan") 发现 MCP/设备 → shot → 看图改 → review；每版 kirara_build(target="ios") 增量后回 shot'
-                    : 'UI 内环（先做）：kirara_ui(action="plan") → shot → 看图改 → review；每版 kirara_build(target="android") 后回 shot',
+                    ? `UI 内环（先做）：kirara_ui(action="plan") 发现 MCP/设备 → shot → 看图改 → review；每版 kirara_build(target="${iosTargetsOf(uiProject).full}") 增量后回 shot`
+                    : `UI 内环（先做）：kirara_ui(action="plan") → shot → 看图改 → review；每版 kirara_build(target="${resolveDefaultTarget(uiProject, 'win32')}") 后回 shot`,
                 ]
               : []),
             `构建验证：逐端执行 kirara_build（${routeTargets.map((t) => t.key).join(', ')}）` +
-              (route.uiChange && keys.includes('media') ? '（收敛后当验收跑一次）' : ''),
+              (route.uiChange && uiProject && keys.includes(uiProject.key) ? '（收敛后当验收跑一次）' : ''),
             ...(route.iosFocus
-              ? [
-                  'iOS 构建/验证：target=ios-klib 是 Windows 也能跑的门禁；target=ios-framework / ios 只能在 macOS 跑，' +
-                    '其中 target=ios 一条命令出「构建 + 模拟器截图 + ✅/❌ 判定」',
-                ]
+              ? (() => {
+                  const t = iosTargetsOf(byKey.get(keys.find((k) => byKey.get(k)?.ios)));
+                  return [
+                    `iOS 构建/验证：target=${t.gate} 是 Windows 也能跑的门禁；target=${t.macOnly.join(' / ')} 只能在 macOS 跑，` +
+                      `其中 target=${t.full} 一条命令出「构建 + 模拟器截图 + ✅/❌ 判定」`,
+                  ];
+                })()
               : []),
             smallRoute && !smallButNeedsDevice
               ? '完成：mode=small —— 构建成功即结束，不做实机验证'
@@ -408,19 +455,19 @@ export function executeStart(args = {}, opts = {}) {
   }
 
   const { mode, modeWhy, reasons, docsOnly, blocked, keys, decisions, uiChange, iosFocus, small, handoffIntent } =
-    resolveRoute(request, args.mode);
+    resolveRoute(request, args.mode, { projects });
 
-  const targets = keys.map((k) => {
-    const p = findProject(k);
+  const targets = keys.map((k) => byKey.get(k)).filter(Boolean).map((p) => {
     return {
       key: p.key,
       title: p.title,
       dir: p.dir,
       buildLine: buildLineFor(p, platform),
+      buildTargets: targetNamesOf(p),
       apk: p.apk ?? null,
       ...(p.ios
         ? {
-            platforms: ['android', 'ios'],
+            platforms: sidesOf(p),
             iosTargets: p.ios.targets,
             versionLock: p.ios.versionLock,
           }
@@ -430,7 +477,7 @@ export function executeStart(args = {}, opts = {}) {
 
   let docsToRead = [];
   if (docsOnly) {
-    const { picked } = pickDocTargets(base, keys, request, [], docsyncMaxTargets);
+    const { picked } = pickDocTargets(base, keys, request, [], docsyncMaxTargets, projects);
     const grouped = new Map();
     for (const t of picked) {
       if (!grouped.has(t.project)) grouped.set(t.project, []);
@@ -438,13 +485,14 @@ export function executeStart(args = {}, opts = {}) {
     }
     docsToRead = [...grouped].map(([k, docs]) => ({
       project: k,
-      dir: findProject(k).dir,
+      dir: byKey.get(k).dir,
       docs,
     }));
   }
   if (docsToRead.length === 0) {
     docsToRead = keys
-      .map((k) => findProject(k))
+      .map((k) => byKey.get(k))
+      .filter(Boolean)
       .map((p) => ({
         project: p.key,
         dir: p.dir,
@@ -452,7 +500,7 @@ export function executeStart(args = {}, opts = {}) {
       }));
   }
 
-  const uiLoop = uiChange && keys.includes('media');
+  const uiLoop = uiChange && uiProject !== null && keys.includes(uiProject.key);
   const handoffRequested = !docsOnly && (args.handoff === true || handoffIntent === true);
   const handoff = !fromAntigravity && handoffRequested;
   // 布窗（硬门禁的入口）：只有真的走外协分支才 armed；open 成功时由 handoff.js 清窗。
@@ -488,18 +536,22 @@ export function executeStart(args = {}, opts = {}) {
           ...(uiLoop
             ? [
                 iosFocus
-                  ? 'UI 内环（先做，别等构建）：kirara_ui(action="plan") 发现 MCP/设备 → shot → 看图改 → review；每改一版 kirara_build(target="ios") 增量后回 shot'
-                  : 'UI 内环（先做，别等构建）：kirara_ui(action="plan") → shot → 看图改 → review；每改一版 kirara_build(target="android") 后回 shot',
+                  ? `UI 内环（先做，别等构建）：kirara_ui(action="plan") 发现 MCP/设备 → shot → 看图改 → review；每改一版 kirara_build(target="${iosTargetsOf(uiProject).full}") 增量后回 shot`
+                  : `UI 内环（先做，别等构建）：kirara_ui(action="plan") → shot → 看图改 → review；每改一版 kirara_build(target="${resolveDefaultTarget(uiProject, 'win32')}") 后回 shot`,
               ]
             : []),
           uiLoop
             ? `kirara_build 逐端验证：${keys.join(' → ')}（收敛后跑一次，作为验收而非迭代）`
             : `kirara_build 逐端验证：${keys.join(' → ')}`,
           ...(iosFocus
-            ? [
-                'iOS: 先 kirara_build({project:"media",target:"ios-klib"}) 编 klib（Windows 也能跑）；' +
-                  '链接/出包/模拟器自检必须在 macOS 上 target=ios（一条命令出构建+截图+✅/❌）',
-              ]
+            ? (() => {
+                const ip = byKey.get(keys.find((k) => byKey.get(k)?.ios));
+                const t = iosTargetsOf(ip);
+                return [
+                  `iOS: 先 kirara_build({project:"${ip.key}",target:"${t.gate}"}) 编 klib（Windows 也能跑）；` +
+                    `链接/出包/模拟器自检必须在 macOS 上 target=${t.full}（一条命令出构建+截图+✅/❌）`,
+                ];
+              })()
             : []),
           small
             ? 'mode=small：构建成功即结束，不做实机验证'
@@ -530,8 +582,13 @@ export function executeStart(args = {}, opts = {}) {
           : docsOnly
             ? '按 docsToRead 逐篇编辑；纯文档变更不需要 kirara_build。'
             : iosFocus
-              ? `先改代码；Windows 侧用 kirara_build({project:'media',target:'ios-klib'}) 当门禁，` +
-                `链接/出包/模拟器截图与 ${keys.join('/')} 的其余验证按上面的步骤走。`
+              ? (() => {
+                  const ip = byKey.get(keys.find((k) => byKey.get(k)?.ios));
+                  return (
+                    `先改代码；Windows 侧用 kirara_build({project:'${ip.key}',target:'${iosTargetsOf(ip).gate}'}) 当门禁，` +
+                    `链接/出包/模拟器截图与 ${keys.join('/')} 的其余验证按上面的步骤走。`
+                  );
+                })()
               : `开始改代码；改完用 kirara_build 验证 ${keys.join('/')}，再用 kirara_docsync 定文档。`,
   };
 }

@@ -1,7 +1,14 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join, relative, resolve, sep } from 'node:path';
 import { createHash } from 'node:crypto';
-import { findProject, PROJECTS, buildCommandLine, buildLineFor, projectDir, SAFETY_RULES } from './projects.js';
+import {
+  buildCommandLine,
+  buildLineFor,
+  getProjects,
+  getSafetyRules,
+  projectDir,
+  resolveDefaultTarget,
+} from './projects.js';
 import {
   changeBelongsToProject,
   docScopes,
@@ -145,7 +152,7 @@ export function handoffCodeHints(base, docHits, opt = {}) {
   const budgetChars = Math.max(120, opt.budgetChars ?? 450);
   const hints = [];
   const seen = new Set();
-  const scopes = docScopes(base, null);
+  const scopes = docScopes(base, null, getProjects(base));
   let used = 0;
   for (const hit of Array.isArray(docHits) ? docHits : []) {
     if (hints.length >= max) break;
@@ -339,9 +346,8 @@ export function handoffStatVerification(base, v) {
 
 export async function handoffRerunVerification(base, v, opts = {}) {
   const changedFiles = (v.changed || []).map((c) => String(c.file || '').trim()).filter(Boolean);
-  const keys = PROJECTS.filter((p) => changedFiles.some((f) => changeBelongsToProject(f, p, base))).map(
-    (p) => p.key,
-  );
+  const projects = getProjects(base);
+  const keys = projects.filter((p) => changedFiles.some((f) => changeBelongsToProject(f, p, base))).map((p) => p.key);
   if (!keys.length) {
     return {
       runs: [],
@@ -355,14 +361,15 @@ export async function handoffRerunVerification(base, v, opts = {}) {
   const runs = [];
   const mismatches = [];
   for (const key of keys) {
-    const p = findProject(key);
+    const p = projects.find((x) => x.key === key);
     const projectFiles = changedFiles.filter((f) => changeBelongsToProject(f, p, base));
-    const androidOnlyMedia =
-      key === 'media' &&
+    // 只动了「默认目标侧」的路径（合同 ios.androidOnlyPaths）且没碰 iOS 侧（ios.iosPaths）⇒ 复跑默认目标，不碰 iOS。
+    const primaryOnly =
+      Boolean(p.ios?.androidOnlyPaths?.re) &&
       projectFiles.length > 0 &&
-      projectFiles.every((f) => /\/app\//i.test(f) && !/iosApp|iosMain|appleMain/i.test(f));
-    const rerunTarget = androidOnlyMedia ? 'android' : 'auto';
-    const cap = isTargetSupported(key, rerunTarget);
+      projectFiles.every((f) => p.ios.androidOnlyPaths.re.test(f) && !p.ios.iosPaths?.re?.test(f));
+    const rerunTarget = primaryOnly ? resolveDefaultTarget(p, 'win32') : 'auto';
+    const cap = isTargetSupported(key, rerunTarget, process.platform, projects);
     if (!cap.supported) {
       runs.push({
         project: key,
@@ -516,9 +523,9 @@ export function executeHandoffOpen(args, opts = {}) {
     return {
       ok: false,
       action: 'open',
-      error: `当前工作区落在 DSH profile 目录（${base}）且不含任何 Kirara 子仓库，已阻止静默写入交接单。`,
+      error: `当前工作区落在 DSH profile 目录（${base}）且不含任何子仓库，已阻止静默写入交接单。`,
       nextStep:
-        '请先运行 `node bin/kirara-setup.js --workspace <Kirara工作区根目录>` 生成 ~/.kirara-dev/config.json，' +
+        '请先运行 `node bin/kirara-setup.js --workspace <工作区根目录>` 生成 ~/.kirara-dev/config.json，' +
         '或在 profile / 环境变量中显式配置 workspaceRoot / KIRARA_WORKSPACE_ROOT。',
     };
   }
@@ -529,7 +536,7 @@ export function executeHandoffOpen(args, opts = {}) {
       ok: false,
       action: 'open',
       error:
-        `${first.label} 指向的 ${first.path} 下没有任何 Kirara 仓库或 ${WORKSPACE_CONFIG_FILE}，` +
+        `${first.label} 指向的 ${first.path} 下没有任何子仓库或 ${WORKSPACE_CONFIG_FILE}，` +
         `而实际解析到的工作区根是 ${base} —— 为避免把交接单写进「不是配置的那个根」，本次 open 被拒绝。`,
       nextStep:
         `把 ${first.label} 改成 ${base}，或在该目录放一份 ${WORKSPACE_CONFIG_FILE}` +
@@ -552,7 +559,9 @@ export function executeHandoffOpen(args, opts = {}) {
     };
   }
 
-  const route = resolveRoute(request, args.mode);
+  const projects = getProjects(base);
+  const safety = getSafetyRules(base);
+  const route = resolveRoute(request, args.mode, { projects });
   if (violations.length && args.force !== true) {
     return {
       ok: false,
@@ -599,8 +608,7 @@ export function executeHandoffOpen(args, opts = {}) {
   const promptPath = join(dir, 'prompt.md');
 
   const platform = opts.platform || process.platform;
-  const targets = route.keys.map((k) => {
-    const p = findProject(k);
+  const targets = route.keys.map((k) => projects.find((p) => p.key === k)).filter(Boolean).map((p) => {
     return {
       key: p.key,
       title: p.title,
@@ -614,13 +622,18 @@ export function executeHandoffOpen(args, opts = {}) {
       artifact: p.apk ?? null,
       constraints: p.constraints,
       docs: docsForProject(base, p, route.iosFocus, request).slice(0, 4),
+      // 文字层的输入：有界面的端（视觉环）、该端自己的 MCP 用法。
+      ui: p.ui === true,
+      mcp: p.mcp ?? [],
+      mcpIos: p.mcpIos ?? [],
+      mcpBrowser: p.mcpBrowser === true,
       ...(p.ios
         ? {
             ios: {
               pitfalls: p.ios.pitfalls,
               versionLock: p.ios.versionLock,
               evidenceDir: p.ios.evidenceDir,
-              docsHint: 'app/docs/Kirara Media iOS P0 Mac 执行清单.md',
+              docsHint: p.ios.docs?.[0] ?? '',
             },
           }
         : {}),
@@ -630,7 +643,7 @@ export function executeHandoffOpen(args, opts = {}) {
   const keywords = featureTokens(request, []).slice(0, 8);
   const hits = keywords.length
     ? searchDocScopes(
-        docScopes(base, null).filter((s) => route.keys.includes(s.p.key)),
+        docScopes(base, null, projects).filter((s) => route.keys.includes(s.p.key)),
         { keywords, maxHits: handoffDocHits, docsLineChars: handoffDocLineChars },
       ).hits
     : [];
@@ -676,7 +689,7 @@ export function executeHandoffOpen(args, opts = {}) {
     docHits,
     codeHints,
     executor,
-    safety: SAFETY_RULES,
+    safety,
     forcedExploration: violations.map((x) => `${x.why}（${x.name}×${x.n}）`),
     conflicts,
   };
@@ -717,7 +730,7 @@ export function executeHandoffOpen(args, opts = {}) {
     })),
     docHits,
     codeHints,
-    safety: SAFETY_RULES,
+    safety,
     checklist,
     ...(conflicts.length ? { conflicts } : {}),
   });
@@ -773,7 +786,7 @@ export function executeHandoffOpen(args, opts = {}) {
       buildLine: t.buildLine,
     })),
     checklist,
-    safety: SAFETY_RULES,
+    safety,
     ...(wantInline ? { brief } : {}),
     ...(violations.length || conflicts.length
       ? {
@@ -849,7 +862,7 @@ export function executeHandoffPickup(args = {}, opts = {}) {
     prompt,
     ...(brief ? { brief } : {}),
     hostPlatform: process.platform,
-    supportedBuildTargets: availableBuildTargets(process.platform),
+    supportedBuildTargets: availableBuildTargets(process.platform, getProjects(root)),
   };
 }
 

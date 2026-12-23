@@ -23,7 +23,8 @@ import {
   writeUserWorkspaceConfig,
 } from '../core/workspace.js';
 import { availableBuildTargets, resolveDshExecutable, resolveDshHome } from '../core/platform.js';
-import { PROJECTS, projectDir } from '../core/projects.js';
+import { getProjects, projectDir } from '../core/projects.js';
+import { DEVLOOP_FILE, loadContract } from '../core/contract.js';
 import {
   extractModelRouting,
   inspectHeadlessModelAndCredentials,
@@ -282,9 +283,23 @@ export async function runDoctor(cliArgs, log = console.log) {
   const paths = resolvePaths(cliArgs);
   const checks = [];
 
+  // 0. 项目合同：devloop.yml 有就它是唯一真值，没有就用内置预设；写坏了必须显式失败 ——
+  // 写坏时每个工具都会报错，doctor 不能假装一切正常。
+  const contract = loadContract(paths.workspaceRoot);
+  const projects = contract.ok ? contract.projects : [];
+  checks.push({
+    name: `0. Project contract (${DEVLOOP_FILE})`,
+    status: contract.ok ? 'pass' : 'fail',
+    detail: contract.ok
+      ? contract.source === 'contract'
+        ? `${contract.file} → ${projects.map((p) => p.key).join(', ')}`
+        : `absent at ${join(paths.workspaceRoot, DEVLOOP_FILE)} → built-in preset (${projects.map((p) => p.key).join(', ')})`
+      : contract.error,
+  });
+
   // 1. Environment & Platform
   const major = Number(process.versions.node.split('.')[0] || 0);
-  const targets = availableBuildTargets(process.platform)
+  const targets = availableBuildTargets(process.platform, projects)
     .filter((t) => t.supported)
     .map((t) => t.capabilityKey);
   checks.push({
@@ -294,7 +309,7 @@ export async function runDoctor(cliArgs, log = console.log) {
   });
 
   // 2. Workspace & Sub-repos
-  const repoPresence = PROJECTS.map((p) => ({
+  const repoPresence = projects.map((p) => ({
     key: p.key,
     dir: p.dir,
     present: existsSync(projectDir(paths.workspaceRoot, p)),
@@ -307,7 +322,7 @@ export async function runDoctor(cliArgs, log = console.log) {
     name: '2. Workspace & Sub-repos',
     status: presentCount > 0 ? 'pass' : 'warn',
     detail:
-      `root=${paths.workspaceRoot} (${presentCount}/${PROJECTS.length} repos: ` +
+      `root=${paths.workspaceRoot} (${presentCount}/${projects.length} repos: ` +
       repoPresence.map((r) => `${r.key}=${r.present ? 'ok' : 'missing'}`).join(', ') +
       `, ${WORKSPACE_CONFIG_FILE}=${wsCfgExists ? 'present' : 'absent'}, userConfig=${userCfgOk ? paths.userConfigFile : 'missing'})`,
   });
@@ -560,7 +575,7 @@ export async function runSetup(cliArgs, log = console.log) {
   const wsCfgPath = join(paths.workspaceRoot, WORKSPACE_CONFIG_FILE);
   if (cliArgs.writeWorkspaceConfig || (paths.explicitWorkspace && !existsSync(wsCfgPath))) {
     const repos = {};
-    for (const p of PROJECTS) {
+    for (const p of getProjects(paths.workspaceRoot)) {
       if (existsSync(projectDir(paths.workspaceRoot, p))) {
         repos[p.key] = p.dir;
       }
@@ -594,7 +609,7 @@ async function main() {
         '  --source-profile <name>         Desktop DSH profile to inherit model routing from\n' +
         '  --write-workspace-config        Write .kirara-workspace.json in workspaceRoot\n' +
         '  --dry-run                       Print planned changes without writing\n' +
-        '  --doctor                        Run read-only 5-point self-check\n' +
+        '  --doctor                        Run read-only 6-point self-check (starts with the devloop.yml contract)\n' +
         '  --strict                        Treat missing DSH/profiles as failure in doctor\n',
     );
     return;

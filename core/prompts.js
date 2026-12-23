@@ -4,7 +4,7 @@
  */
 
 export const EXECUTOR_ROLE = [
-  '你是本轮 Kirara 开发的**外部实现者**（带 MCP 的编码智能体）。',
+  '你是本轮开发的**外部实现者**（带 MCP 的编码智能体）。',
   '你的交付物是「改好的代码 + 真跑过的构建 + 看过的界面 + 一份结构化回执」，不是计划、不是解释、不是文档。',
   '分工是固定的：DSH 侧只负责需求拆分、路由、检索文档、收回执、文档同步与发版 —— **它不做代码探查、',
   '不做根因分析、不提供改法**；定位原因、方案设计、改代码、跑构建、用 MCP 实时看界面并自验收，全都是你的活。',
@@ -18,8 +18,8 @@ export const REPORT_SPEC = [
   '  "runId": "<runId>",',
   '  "status": "done | partial | blocked",',
   '  "summary": "一句话说清做了什么（必填）",',
-  '  "changed": [{ "file": "Kirara_Media/app/src/main/java/.../SettingsScreen.kt", "why": "为什么改" }],',
-  '  "commands": [{ "cmd": "gradlew assembleDebug", "exit": 0, "note": "48s" }],',
+  '  "changed": [{ "file": "app/src/main/java/.../SettingsScreen.kt", "why": "为什么改" }],',
+  '  "commands": [{ "cmd": "<构建命令>", "exit": 0, "note": "48s" }],',
   '  "screenshots": [{ "path": "shots/shot-01.png", "state": "设置页-深色", "note": "改后" }],',
   '  "verification": {',
   '    "build": "ok | failed | skipped",',
@@ -43,23 +43,8 @@ export const CLOSE_PROMPT =
   '先 kirara_docsync({ feature, changes }) 定该同步哪几篇、每篇改哪些章节，再按清单写 docs/，最后 kirara_summary 收尾；' +
   '回执里的 docsHint / openIssues 要一并带上。';
 
+// 「浏览器宿主页」这一条是通用文案：合同用 `mcpBrowser: true` 声明该端有可用浏览器页面时才给。
 const MCP_USAGE = {
-  desktop: [
-    '桌面端（WinUI 3）：优先用桌面自动化 MCP（Windows UI Automation / Avalonia 类工具的「截图 / 点按 / 控件树」三件套）；',
-    '  没有可用的桌面 MCP 时，用 pwsh 启动应用 + 系统截图，并在回执里写明「无 MCP，手工截图」。',
-  ],
-  api: [
-    '后端没有界面：不需要截图，也不要为了「有截图」去截终端。',
-    '取证用真实请求与日志：curl / psql / 应用日志，把命令与关键输出写进 `commands[]` 与 `verification.acceptance[].evidence`。',
-  ],
-  mediaAndroid: [
-    'Android：用 adb 截图 / 点按（或设备控制 MCP，若那台机器装了）；',
-    '  截图命令例如 `adb -s <serial> exec-out screencap -p > shots/shot-01.png`（相对本目录写文件）。',
-  ],
-  mediaIos: [
-    'iOS：用 Xcode MCP（截图 / 点按 / UI 树）或 simctl 兜底（`xcrun simctl io <udid> screenshot shots/shot-01.png`）。',
-    '  模拟器 GUI 是 DeviceHub；simctl 不能打字也不能点按 —— 需要手动输入的位置在回执里写明「需人肉复核」。',
-  ],
   browser: [
     '浏览器（若有 Playwright 类 MCP）：本机前端页面 / WKWebView 宿主页可以先在浏览器里复现与截图。',
   ],
@@ -69,15 +54,12 @@ const MCP_USAGE = {
   ],
 };
 
+/** 某个端的 MCP 用法：合同给的 `mcp`（默认）/ `mcpIos`（本轮聚焦 iOS 时）；`mcpBrowser` 的端在界面改动时补浏览器那一条。 */
 function mcpLines(target, ctx) {
   const lines = [];
-  if (target.key === 'desktop') lines.push(...MCP_USAGE.desktop);
-  else if (target.key === 'api') lines.push(...MCP_USAGE.api);
-  else if (target.key === 'media') {
-    lines.push(...(ctx.iosFocus ? MCP_USAGE.mediaIos : MCP_USAGE.mediaAndroid));
-    if (ctx.iosFocus) lines.push(...MCP_USAGE.browser);
-  }
-  if (target.key === 'api' && ctx.uiChange) lines.push(...MCP_USAGE.browser);
+  if (ctx.iosFocus && target.mcpIos?.length) lines.push(...target.mcpIos);
+  else if (target.mcp?.length) lines.push(...target.mcp);
+  if (target.mcpBrowser && ctx.uiChange) lines.push(...MCP_USAGE.browser);
   return lines;
 }
 
@@ -99,12 +81,9 @@ function pickPitfalls(pitfalls, request, max) {
   return scored.slice(0, max).map((s) => s.p);
 }
 
-const UI_PROJECTS = new Set(['media', 'desktop']);
-
+/** 有用户可见界面的端（合同 `ui: true`）—— 命中界面/交互信号时这些端要走视觉环。 */
 function uiTargetKeys(targets) {
-  return (Array.isArray(targets) ? targets : [])
-    .filter((t) => t && UI_PROJECTS.has(t.key))
-    .map((t) => t.key);
+  return (Array.isArray(targets) ? targets : []).filter((t) => t && t.ui).map((t) => t.key);
 }
 
 function acceptanceBody(ctx) {
@@ -238,7 +217,7 @@ export function briefMarkdown(ctx) {
       ].join('\n'),
     );
   }
-  if (!targets.length) targetBlocks.push('（未识别出涉及端：先按工作区根下的三个仓库自行判断，并在回执里写明你改了哪个仓库。）');
+  if (!targets.length) targetBlocks.push('（未识别出涉及端：先按工作区根下的仓库自行判断，并在回执里写明你改了哪个仓库。）');
   blocks.push(targetBlocks.join('\n\n'));
 
   const factBlocks = ['## 4. 必读事实'];
@@ -266,7 +245,7 @@ export function briefMarkdown(ctx) {
       docBlocks.push(`  - ${h.path}${h.from ? `（来自 ${h.from} 章的 files）` : '（来自章 frontmatter 的 files）'}`);
     }
   }
-  docBlocks.push('- 单篇技术文档最大 258 KB：按小节读，不要整篇塞进上下文。');
+  docBlocks.push('- 单篇技术文档可能很大：按小节读，不要整篇塞进上下文。');
   blocks.push(docBlocks.join('\n'));
 
   const hitLines = ['## 6. 文档片段（按需求关键词检索出的命中，格式 文件:行号）'];
@@ -322,7 +301,7 @@ export function handoffPrompt(ctx) {
       : '；命中交互信号：本端没有界面，做行为验收，不要声称看过截图';
   };
   return [
-    `【Kirara 外部实现交接 · ${ctx.runId}】`,
+    `【外部实现交接 · ${ctx.runId}】`,
     '',
     ...(chat
       ? [
@@ -347,8 +326,8 @@ export function handoffPrompt(ctx) {
     '',
     '开工顺序:',
     chat
-      ? '1) 用 brief 第 5 节的文档/源码线索**自己定位原因与代码位置**（单篇最大 258 KB，按小节读，不要整篇读）。'
-      : '1) 用 brief.md 第 5 节的文档/源码线索**自己定位原因与代码位置**（单篇最大 258 KB，按小节读，不要整篇读）。',
+      ? '1) 用 brief 第 5 节的文档/源码线索**自己定位原因与代码位置**（文档按小节读，不要整篇读）。'
+      : '1) 用 brief.md 第 5 节的文档/源码线索**自己定位原因与代码位置**（文档按小节读，不要整篇读）。',
     '2) 改代码 → 按第 3 节的命令在仓库目录内真跑构建，exit 0 才算过。',
     '3) 改界面时按第 7 节做视觉环：截图存 shots/，看完再改，收敛后再截一次。',
     chat

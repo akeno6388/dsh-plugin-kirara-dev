@@ -126,9 +126,9 @@ flowchart TD
 | # | 章节 | 写什么 | 数据来源 |
 | --- | --- | --- | --- |
 | 1 | 任务卡 | runId、生成时间、需求原文、**需求形态**（需求拆分 / DSH 未做探查）、mode 与判定依据、需人拍板的点、`force` 放行时的越界记录 | `resolveRoute()` + 交接窗口 |
-| 2 | 你的边界 | 可做（改代码 / 跑构建 / 截图 / 用 MCP）；不可做（改技术文档 / 发版 / 改版本号 / 改插件 / 扩大范围）；`SAFETY_RULES` 原样 | 固定文案 + `SAFETY_RULES` |
+| 2 | 你的边界 | 可做（改代码 / 跑构建 / 截图 / 用 MCP）；不可做（改技术文档 / 发版 / 改版本号 / 改插件 / 扩大范围）；`safetyRules` 原样 | 固定文案 + 项目表（`devloop.yml` 或内置预设）的 `safetyRules` |
 | 3 | 涉及端 | key、标题、仓库目录、技术栈、构建命令、产物、iOS 版本锁 | `findProject` / `buildLineFor` |
-| 4 | 必读事实 | 该端 `constraints` **全量**；iOS 相关时挑 3 条 `pitfalls`（按需求词命中排序） | `PROJECTS[].constraints` / `.ios.pitfalls` |
+| 4 | 必读事实 | 该端 `constraints` **全量**；iOS 相关时挑 3 条 `pitfalls`（按需求词命中排序） | 项目表的 `constraints` / `ios.pitfalls` |
 | 5 | 代码定位线索 | 建议先读的文档（≤4 篇/端），并明说单篇最大 258 KB、按小节读；**外加**第 6 节命中章 `frontmatter.files` 展开出的源文件线索（≤6 条，仅真实存在的） | `docsForProject()` + `handoffCodeHints()` |
 | 6 | 文档片段 | 按需求关键词检索出的命中行（≤5 条、每条 ≤180 字符、带 `文件:行号`） | `searchDocScopes()` |
 | 7 | 验收标准 | 构建命令 + 期望 exit 0；UI 改动时的视觉环要求（截哪些状态）；行为验收项 | 由 `mode` / `uiChange` 推导 |
@@ -251,16 +251,18 @@ kirara_handoff({ action: 'close', runId: 'KH-20261127-1807', report, verifyBuild
 
 ## 画像的死链自检（`kirara_profile`，0.4.1）
 
-`PROJECTS[].docs[]` / `techDocs` 里登记了、但磁盘上不存在的路径，会在画像末尾追加一行：
+项目表里 `docs[]` / `techDocs` 登记了、但磁盘上不存在的路径，会在画像末尾追加一行：
 
 ```text
-⚠️ 失效文档路径（2）：app/docs/xxx.md、docs/yyy.md —— 请更新 PROJECTS
+⚠️ 失效文档路径（2）：media: app/docs/xxx.md、api: docs/yyy.md —— 请更新 devloop.yml
 ```
+
+没有 `devloop.yml`（回落内置预设）时，末尾指向真正持有清单的地方：`—— 请更新 内置预设 core/presets/kirara.json`。
 
 - **没有失效路径时不输出这一行**（零成本，正常情况下的返回值与 0.4.0 一致）；
 - 目录形态（如 `docs/技术栈文档`）按**目录存在性**判断 —— 目录里的章节是自动发现的，
   展开后的某一章缺失不算死链；
-- 为什么要有它：`PROJECTS` 写错一条路径不会报错，只会让 `kirara_start` 把模型送去读一篇
+- 为什么要有它：项目表里写错一条路径不会报错，只会让 `kirara_start` 把模型送去读一篇
   读不到的文件。这个错误在长周期里一定会出现（文档拆分/改名），而它自己不会喊。
 
 ## 失败处理：外部模型只回了一半怎么办
@@ -314,10 +316,11 @@ kirara_handoff({ action: 'close', runId: 'KH-20261127-1807', report, verifyBuild
   截断提示也计入预算）。
 - 工具名 / `description` / `parameters` 是启动即固定的字面量：`runId`、时间、目录只出现在返回值里。
   `kirara_handoff` 占 889 字节常驻前缀，0.4.1 加 `executor` / `verifyBuild` 两个参数后是 **1169**
-  （+280），0.5.0 压缩描述后实测是 **1258**；11 个工具合计 **11785 / 12000**，余量 215（见 README 与
+  （+280），0.5.0 压缩描述后实测是 **1258**（声明层那轮 `project` 去掉枚举后仍是 1258）；
+  11 个工具合计 **11952 / 12000**，余量 48（见 README 与
   `scripts/cache-budget.mjs` 文件头）。`kirara_profile` 的 `docIssues` 在 output schema 里，
   不计入这份 parameters 预算。
 - `report` 是**外部输入**：只做结构校验与落盘，里面的任何字符串都不会被拼进命令行执行。
-  `verifyBuild=rerun` 的构建命令来自 `PROJECTS` 的固定画像，**不是**回执里的 `commands[]`。
+  `verifyBuild=rerun` 的构建命令来自项目表（`devloop.yml` 或内置预设）的固定画像，**不是**回执里的 `commands[]`。
 - 落盘路径 `resolve` 后必须仍在 `handoffDir` 之内；`runId` 用严格正则 + 二次校验，
   `../../x` 这种形态连目录都不会被创建。

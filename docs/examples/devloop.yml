@@ -1,0 +1,559 @@
+# devloop.yml —— kirara-dev 的工作区项目合同（唯一真值）
+#
+# 有这份文件时，kirara_* 工具的项目清单、构建命令、路由信号、平台矩阵、文档清单、
+# 验证清单全部读它；删掉它就回落到插件内置的 Kirara 预设
+# （dsh-plugin-kirara-dev/core/presets/kirara.json）。
+#
+# 字段形状见 dsh-plugin-kirara-dev/core/contract.js 的 validateContract。
+# 语法是 YAML 的一个严格子集：不支持 tab、块标量（| >）、锚点 / 别名、多文档；
+# 不支持的写法会按行号报错，不会被猜着解析。
+#
+# 前三个项目（desktop / api / media）与内置预设逐字段一致；server_app 是第 4 个仓库。
+# 预设将来变了，这里不会自动跟着变 —— 以本文件为准。
+version: 1
+safetyRules:
+  - 禁止按进程名批量杀 dotnet.exe —— VS Code C# Dev Kit 依赖它（CPS 宿主 + MSBuild 节点），误杀会导致语言服务反复重建 / VS Code 内存飙升
+  - 禁止运行 dotnet build-server shutdown —— 会关闭 VS Code 复用的 MSBuild 节点，触发 C# 扩展全项目重载
+  - 正确做法：只停止自己启动的进程（端口→PID→进程树），或直接 kill 对应终端会话
+  - gradlew --stop 只影响 Gradle，安全
+  - 构建/测试完成后清理后台进程
+projects:
+  desktop:
+    key: desktop
+    dir: Kirara_Server_Studio
+    title: Kirara_Server_Studio WinUI 3 桌面客户端
+    stack: WinUI 3 (Windows App SDK 2.3.1) + C# 13 + .NET 10 + CommunityToolkit.Mvvm 8.4 + LiteDB
+    tfm: net10.0-windows10.0.19041.0
+    build:
+      cmd: dotnet
+      args:
+        - build
+        - Kirara_Server_Studio.slnx
+        - '-c'
+        - Debug
+        - '-p:Platform=x64'
+        - '--nologo'
+    publish:
+      cmd: dotnet
+      args:
+        - publish
+        - '-c'
+        - Release
+        - '-p:Platform=x64'
+    specs: Kirara_Server_Studio.slnx
+    docs:
+      - docs/技术栈文档
+    techDocs: docs/技术栈文档
+    constraints:
+      - WebView2 的 EnsureCoreWebView2Async() 必须在 UI 线程调用
+      - WinUI3 的 PasswordBox 不支持直接 MVVM 绑定，需 code-behind 中转
+      - app.manifest 的 requireAdministrator 不可移除（TAP/Wintun 网卡需要）
+      - XAML 主题色必须用 {StaticResource KiraraAccentColorBrush}，禁止 {ThemeResource SystemAccentColor}（加载期固化）
+      - 图标字体必须用 {StaticResource KiraraIconFontFamily}，禁止硬编码 Segoe Fluent Icons / Segoe MDL2 Assets
+      - 新集合索引须在 AppDatabase.Initialize() 集中注册（用户切换重开库后必须重建）
+    release:
+      versionFrom:
+        - label: installer/Kirara_Server_Setup.iss（MyAppVersion）
+          file: installer/Kirara_Server_Setup.iss
+          re: '#define\s+MyAppVersion\s+"([^"]+)"'
+          reFlags: ''
+        - label: Kirara_Server_Studio.csproj（<Version>）
+          file: Kirara_Server_Studio.csproj
+          re: "<Version>([^<]+)<\\/Version>"
+          reFlags: ''
+      bump: none
+      publish:
+        script: tools/publish_all.ps1
+      package:
+        mode: collect
+        from:
+          dir: bin/installer
+          re: "^Kirara_Server_Studio_Setup_x64\\.exe$"
+          reFlags: i
+        outName: Kirara_Server_Studio_Setup_x64_v{version}.exe
+      readme:
+        - README.md
+        - README.en.md
+    platforms:
+      default:
+        platforms:
+          - win32
+        label: WinUI 3 / .NET 10 (x64)
+    route:
+      repo: kirara[_\s-]*(?:server[_\s-]*)?studio
+      signals: winui|桌面|客户端|方案|令牌|实例|webview2|rdp|openvpn|jellyfin|界面|xaml|首页|评论|任务栏|托盘
+      ui: 评论|首页|界面|xaml|托盘|任务栏
+    ui: true
+    docRules:
+      - id: stack
+        re: 技术栈|依赖|框架|版本|升级|sdk|nuget|gradle|kotlin|compose|winui|\.net\b|ef core|postgres|redis|minio|aspire|架构|连接字符串|约束|构建|规范|平台|slnx|x64|assemble|权限|红线
+        reFlags: i
+        docs:
+          - '@tech'
+        why: 技术栈 / 依赖 / 架构 / 构建与约束变化 ⇒ 技术栈文档（构建命令与硬约束的权威落点）
+      - id: requirement
+        re: 需求|功能|交互|流程|体验|界面|ui\b|首页|评论|设置|登录|收藏|通知|列表|页面|上传|下载|令牌|实例|账号|认证|加密|方案|消息|主题|远程|接入
+        reFlags: i
+        docs:
+          - '@tech'
+        why: 功能 / 交互行为变化 ⇒ 技术栈文档的落地记录章节
+      - id: readme
+        re: 安装|用法|使用说明|上手|发版|发布|版本号|下载|apk|release|部署
+        reFlags: i
+        docs:
+          - README.md
+        why: 安装 / 发版 / 用法变化 ⇒ README
+    docAppendix: '14 附录'
+    mcp:
+      - 桌面端（WinUI 3）：优先用桌面自动化 MCP（Windows UI Automation / Avalonia 类工具的「截图 / 点按 / 控件树」三件套）；
+      - '  没有可用的桌面 MCP 时，用 pwsh 启动应用 + 系统截图，并在回执里写明「无 MCP，手工截图」。'
+    verify:
+      howToInstall: 运行：{dir} 下 Debug 构建产物（Unpackaged）。注意 app.manifest 要求管理员权限。
+      steps:
+        - action: 以 Unpackaged 方式启动 Kirara_Server Core（推荐调试路径）
+          expected: 主窗口正常出现，无「启动失败」弹窗
+        - action: 观察启动阶段：字体自查弹窗（仅首次）/ 登录页渲染
+          expected: 首次启动出现图标自查墙；否则直接进入登录页且无空窗闪帧
+        - action: 登录 → 确认首页三容器（登录面板/快速开始/通知中心）入场动画
+          expected: 按序淡入 + 微上浮，通知中心带缩放弹出；遮罩「正在初始化中...」后首帧即有内容
+        - action: 打开与该改动相关的方案页，触发一次真实交互
+          expected: null
+        - action: 切换明暗主题与主题色各一次
+          expected: 改动涉及的控件即时跟随，无需刷新页面
+        - action: '（若涉及 WebView2/RDP）打开方案后关闭实例'
+          expected: 无 msedgewebview2 / sdl-freerdp 残留进程
+  api:
+    key: api
+    dir: Kirara_Server-API
+    title: Kirara_Server-API 后端服务
+    stack: ASP.NET Core 10 + Aspire 13.2.4 + PostgreSQL 16/EF Core 10 + Redis + MinIO + SignalR
+    build:
+      cmd: dotnet
+      args:
+        - build
+        - Kirara_Server-API.Server/Kirara_Server-API.Server.csproj
+        - '-c'
+        - Debug
+        - '--nologo'
+    run:
+      cmd: dotnet
+      args:
+        - run
+        - '--project'
+        - Kirara_Server-API.AppHost
+    specs: Kirara_Server-API.slnx
+    docs:
+      - docs/技术栈文档
+    techDocs: docs/技术栈文档
+    constraints:
+      - 统一响应格式 ApiResponse<T>：{ success, data, timestamp } / { success, error, timestamp }
+      - 客户端接入遵循「新建 Remote*Service 实现 I*Service + DI 替换注册」，无需改 ViewModel/UI
+      - 数据库初始化走手动 SQL：psql -h localhost -p 5888 -U kirara -d kirara -f docs/sql/init.sql
+    release:
+      versionFrom:
+        - label: docker-compose.yml（KIRARA_API_IMAGE_TAG 默认回退）
+          file: docker-compose.yml
+          re: KIRARA_API_IMAGE_TAG:-(\d+\.\d+\.\d+)
+          reFlags: ''
+        - label: '.env.example（KIRARA_API_IMAGE_TAG）'
+          file: '.env.example'
+          re: "^\\s*KIRARA_API_IMAGE_TAG=(\\d+\\.\\d+\\.\\d+)\\s*$"
+          reFlags: m
+      bump: patch
+      package:
+        mode: docker-tar
+        image: kirara-api
+        tarName: kirara-api-{version}.tar
+        precheck:
+          cmd: dotnet
+          args:
+            - build
+            - Kirara_Server-API.Server/Kirara_Server-API.Server.csproj
+            - '-c'
+            - Release
+            - '--nologo'
+      preflight:
+        - kind: docker
+          why: docker build / docker save 需要 Docker 守护进程在运行
+      readme: []
+    platforms:
+      default:
+        platforms:
+          - win32
+          - darwin
+        label: ASP.NET Core 10
+    route:
+      repo: kirara[_\s-]*(?:server[_\s-]*)?api
+      signals: api|接口|服务端|后端|数据库|postgres|controller|signalr|minio|redis|aspire|迁移|sql|jwt|鉴权
+      db:
+        action: 迁移|migration|改表|加表|建表|删表|加列|删列|改列|加索引|建索引|schema|ddl
+        object: 表|库|sql|字段|列|索引|实体|entity|ef\b|upgrade_v
+      dbQuestion: 涉及数据库结构变更。已核实（1.8.6 起）：启动自动迁移已移除（不再调用 MigrateAsync），生产库 __EFMigrationsHistory 已删除；生效路径只有手动幂等 SQL —— docs/sql/init.sql（新库）+ 根目录 upgrade_vN_*.sql（旧库），Infrastructure/Migrations/ 仅作历史参考。请补齐：① 改哪张表、哪些列（列名/类型/可空/默认值）？ ② init.sql 与 upgrade_vN_*.sql 是否都要同步更新？
+      dbOptions:
+        - 确认：init.sql + upgrade_vN_*.sql 两份都改（新库/旧库都覆盖）
+        - 只要 upgrade_vN_*.sql（生产库已存在）
+        - 暂不改表结构
+      dbRecommend: 确认：init.sql + upgrade_vN_*.sql 两份都改（新库/旧库都覆盖）
+    ui: false
+    docRules:
+      - id: api-surface
+        re: 接口|端点|api\b|controller|路由|请求|响应|鉴权|jwt|token|signalr|webhook|swagger
+        reFlags: i
+        docs:
+          - docs/技术栈文档
+        why: 接口/鉴权行为变化 ⇒ 技术栈文档的接口章 + 「更新记录」
+      - id: stack
+        re: 技术栈|依赖|框架|版本|升级|sdk|nuget|gradle|kotlin|compose|winui|\.net\b|ef core|postgres|redis|minio|aspire|架构|连接字符串|约束|构建|规范|平台|slnx|x64|assemble|权限|红线
+        reFlags: i
+        docs:
+          - '@tech'
+        why: 技术栈 / 依赖 / 架构 / 构建与约束变化 ⇒ 技术栈文档（构建命令与硬约束的权威落点）
+      - id: requirement
+        re: 需求|功能|交互|流程|体验|界面|ui\b|首页|评论|设置|登录|收藏|通知|列表|页面|上传|下载|令牌|实例|账号|认证|加密|方案|消息|主题|远程|接入
+        reFlags: i
+        docs:
+          - '@tech'
+        why: 功能 / 交互行为变化 ⇒ 技术栈文档的落地记录章节
+      - id: readme
+        re: 安装|用法|使用说明|上手|发版|发布|版本号|下载|apk|release|部署
+        reFlags: i
+        docs:
+          - README.md
+        why: 安装 / 发版 / 用法变化 ⇒ README
+    docAppendix: '14 附录'
+    mcp:
+      - 后端没有界面：不需要截图，也不要为了「有截图」去截终端。
+      - 取证用真实请求与日志：curl / psql / 应用日志，把命令与关键输出写进 `commands[]` 与 `verification.acceptance[].evidence`。
+    mcpBrowser: true
+    verify:
+      howToInstall: 运行：cd {dir} && {run}
+      steps:
+        - action: 启动 AppHost：{run}
+          expected: Aspire Dashboard 起来，Server 资源为 Healthy
+        - action: 访问 /api/health 与 /health
+          expected: 返回健康状态，统一 ApiResponse 格式 { success, data, timestamp }
+        - action: null
+          expected: 返回结构与文档一致；未认证时返回 401
+        - action: '（若改了表结构）确认升级脚本已执行'
+          expected: docs/sql/init.sql 或 upgrade_vN_*.sql 已应用，EF 模型与库一致
+  media:
+    key: media
+    dir: Kirara_Media
+    title: Kirara_Media 双端客户端（Android + iOS）
+    stack: Kotlin Multiplatform + Compose Multiplatform 共享 UI（:shared）+ Koin；Android 壳 Jetpack Compose + Hilt + OkHttp + Coil，iOS 壳 SwiftUI + WKWebView
+    build:
+      cmd: gradlew.bat
+      args:
+        - assembleDebug
+        - '--console=plain'
+    apk: app/build/outputs/apk/debug/app-debug.apk
+    specs: settings.gradle.kts
+    docs:
+      - app/docs/技术栈文档
+      - README.md
+      - iosApp/README.md
+    techDocs: app/docs/技术栈文档
+    constraints:
+      - 不跑单元测试（用户明确要求）：验证 = 构建 + 实机/模拟器验证
+      - versionCode 每次对外发布必须递增；覆盖升级须用同一 release keystore 签名
+      - Gradle 9.6.0 / JDK 17 / Android SDK 37；依赖走阿里云镜像
+      - 构建后清理用 gradlew --stop（安全，只影响 Gradle）
+      - iOS 目标只有 iosArm64 + iosSimulatorArm64 —— 不要加 iosX64（CMP≥1.11 / Coil≥3.5 已停发该变体）
+      - 版本锁 kotlin 2.2.21 / CMP 1.10.3 / ktor 3.3.0 / coil 3.3.0：Apple klib ABI ≤ 2.2.0，升任一都要连 Kotlin 一起升
+      - ':shared 的 iOS framework 必须在 build.gradle.kts 里显式 binaries.framework 声明，否则 linkDebugFramework* 任务根本不存在'
+    ios:
+      title: iOS（SwiftUI 薄壳 iosApp + :shared 的 CMP UI）
+      bundleId: com.akeno6388.kirara.media.ios
+      targets:
+        - iosArm64
+        - iosSimulatorArm64
+      versionLock: kotlin 2.2.21 / CMP 1.10.3 / ktor 3.3.0 / coil 3.3.0（Apple klib ABI ≤ 2.2.0）
+      klibTasks:
+        - ':shared:compileKotlinIosArm64'
+        - ':shared:compileKotlinIosSimulatorArm64'
+      linkTasks:
+        - ':shared:linkDebugFrameworkIosSimulatorArm64'
+        - ':shared:linkDebugFrameworkIosArm64'
+      script: iosApp/run-simulator.sh
+      env:
+        KIRARA_DEVICE: '{device}'
+        KIRARA_OUT: '{evidenceDir}'
+        KIRARA_IOS_SELFTEST: '1'
+        KIRARA_IOS_T4: '1'
+        KIRARA_IOS_T4_OVERLAY: '0'
+      device: iPhone 18 Pro
+      evidenceDir: iosApp/.tmp/ios-evidence
+      shots:
+        - '01-login.png'
+        - '02-logged-in.png'
+        - '03-wkwebview.png'
+        - '04-wkwebview-clean.png'
+      javaHome: '~/Developer/jdk-21.0.13+9/Contents/Home'
+      simGui: '/Applications/Xcode.app/Contents/Applications/DeviceHub.app'
+      docs:
+        - app/docs/Kirara Media iOS P0 Mac 执行清单.md
+        - app/docs/Kirara Media iOS 迁移路线.md
+        - iosApp/README.md
+      pitfalls:
+        - Xcode 的 Run Script 不读 ~/.zshrc：Compile Kotlin Framework 阶段必须显式 export JAVA_HOME
+        - Kotlin 的 initKoinIos() 在 Swift 里叫 doInitKoinIos()（Kotlin/Native 给 init 前缀加 do）
+        - 本机没有 Simulator.app：模拟器 GUI 是 Xcode 27 的 DeviceHub.app；可复现取证只走 simctl + 截图
+        - simctl 不能打字也不能点击：键盘 / IME / 手动登录只能 DeviceHub 人肉复核
+        - WKWebView：setCookie 必须等回调再 load；Cookie 不需要 flush（Android 才需要）
+        - 路由钩子必须 documentStart 注入，pushState + replaceState 都监听，且只认「最后一个」事件
+        - 原生视图宿主页里别用状态对象当 LaunchedEffect 的 key（协程会被取消，日志只剩第一行）
+        - NS_ENUM 在 Kotlin/Native 是枚举类（WKUserScriptInjectionTime.Xxx）；NSDate.distantPast 要单独 import
+        - HTTP 4xx/5xx 不走 didFailNavigation，要读 decidePolicyForNavigationResponse 的 statusCode
+      androidOnlyPaths:
+        re: "\\/app\\/"
+        reFlags: i
+      iosPaths:
+        re: iosApp|iosMain|appleMain
+        reFlags: i
+    release:
+      versionFrom:
+        - label: app/build.gradle.kts（versionName）
+          file: app/build.gradle.kts
+          re: 'versionName\s*=\s*"([^"]*)"'
+          reFlags: ''
+      bump: none
+      publish:
+        script: tools/build_release.ps1
+        versionArg: '-Version'
+        outputArg: '-OutputDir'
+      package:
+        mode: script
+        outName: Kirara_Media_v{version}.apk
+        from:
+          re: "\\.apk$"
+          reFlags: i
+      preflight:
+        - kind: file
+          file: keystore.properties
+          why: release 包必须用固定 keystore 签名，否则无法覆盖安装已装的正式版
+      readme:
+        - README.md
+    platforms:
+      android:
+        platforms:
+          - win32
+          - darwin
+        label: Android (Gradle)
+      ios-klib:
+        platforms:
+          - win32
+          - darwin
+        label: iOS klib (Kotlin/Native)
+        step: klib
+      ios-framework:
+        platforms:
+          - darwin
+        label: iOS shared.framework (macOS only)
+        step: link
+      ios:
+        platforms:
+          - darwin
+        label: iOS Simulator + Xcode (macOS only)
+        step: script
+    defaultTarget:
+      win32: android
+      darwin: ios
+    route:
+      repo: kirara[_\s-]*media
+      signals: android|安卓|手机|apk|compose|kotlin|gradle|\bios\b|iphone|ipad|xcode|swiftui|simctl|wkwebview|模拟器|双端
+      ui: "\\bios\\b|iphone|ipad|xcode|swiftui|swiftc|simctl|wkwebview|devicehub|模拟器|双端|苹果端"
+    ui: true
+    device:
+      question: Android 端改动需要真机验证，本次是现在跑真机还是先出测试清单等你方便时跑？
+      options:
+        - 先出测试清单
+        - 现在就实机验证
+      recommend: 先出测试清单
+    uiLoop:
+      dir: iosApp/.tmp/ui-loop
+      androidAppId: com.akeno6388.kirara.media.debug
+      axes:
+        - 对齐与间距：与同屏其他元素比差在哪、改成多少（dp/pt，别写「再大一点」）
+        - 字号与层级：标题 / 正文 / 次要信息的字号字重颜色是否成阶梯
+        - 对比度：深色档与浅色档各看一遍，正文与次要文字是否可读
+        - 截断与溢出：长标题、长昵称、0 条与 99+ 条、空态与加载态
+        - 材质与描边：玻璃档（SoftGlass / KiraraChromeStyle）是否与其余卡片同一张表
+        - 触控热区：可点区域 ≥ 44pt，密集控件会不会互相误触
+        - 状态完整性：禁用 / 选中 / 失败 / 网络错误各有对应视觉
+        - 两端一致：同一屏 iOS 与 Android 的数值是否仍按同一张表（08.8 / 08.10）
+      previewNote: 只覆盖 SwiftUI 壳；:shared 的 Compose UI 仍要走上面 1–4
+    docRules:
+      - id: stack
+        re: 技术栈|依赖|框架|版本|升级|sdk|nuget|gradle|kotlin|compose|winui|\.net\b|ef core|postgres|redis|minio|aspire|架构|连接字符串|约束|构建|规范|平台|slnx|x64|assemble|权限|红线
+        reFlags: i
+        docs:
+          - '@tech'
+        why: 技术栈 / 依赖 / 架构 / 构建与约束变化 ⇒ 技术栈文档（构建命令与硬约束的权威落点）
+      - id: ios-side
+        re: "\\bios\\b|iphone|ipad|xcode|swiftui|swiftc|simctl|wkwebview|devicehub|模拟器|双端|苹果端"
+        reFlags: i
+        docs:
+          - '@tech'
+          - app/docs/Kirara Media iOS P0 Mac 执行清单.md
+        why: iOS 侧构建/验证/环境坑点变化 ⇒ 技术栈文档 §64–§69（事实与实测）+ iOS P0 清单（环境与坑）
+      - id: requirement
+        re: 需求|功能|交互|流程|体验|界面|ui\b|首页|评论|设置|登录|收藏|通知|列表|页面|上传|下载|令牌|实例|账号|认证|加密|方案|消息|主题|远程|接入
+        reFlags: i
+        docs:
+          - '@tech'
+        why: 功能 / 交互行为变化 ⇒ 技术栈文档的落地记录章节
+      - id: readme
+        re: 安装|用法|使用说明|上手|发版|发布|版本号|下载|apk|release|部署
+        reFlags: i
+        docs:
+          - README.md
+        why: 安装 / 发版 / 用法变化 ⇒ README
+    docAppendix: '14 附录'
+    mcp:
+      - Android：用 adb 截图 / 点按（或设备控制 MCP，若那台机器装了）；
+      - '  截图命令例如 `adb -s <serial> exec-out screencap -p > shots/shot-01.png`（相对本目录写文件）。'
+    mcpIos:
+      - iOS：用 Xcode MCP（截图 / 点按 / UI 树）或 simctl 兜底（`xcrun simctl io <udid> screenshot shots/shot-01.png`）。
+      - '  模拟器 GUI 是 DeviceHub；simctl 不能打字也不能点按 —— 需要手动输入的位置在回执里写明「需人肉复核」。'
+      - 浏览器（若有 Playwright 类 MCP）：本机前端页面 / WKWebView 宿主页可以先在浏览器里复现与截图。
+    verify:
+      howToInstall: 安装：产物在 {apk}（相对 {dir}），用 adb install -r 或直接拷到手机安装。
+      steps:
+        - action: 把 {apk} 装到真机（或 adb install -r）
+          expected: 安装成功；覆盖升级时本地数据保留
+        - action: 冷启动 App，观察启动背景与进入动画
+          expected: 手机端专属背景优先，404 时回退通用背景；无白屏
+        - action: 登录通行证 → 链接令牌 → 进入媒体页
+          expected: 自动登录成功，落在媒体页而非登录页
+        - action: 打开与该改动相关的界面并操作
+          expected: null
+        - action: 切到后台再切回，旋转屏幕（若涉及视频）
+          expected: 媒体页不重载；播放保留进度不退回首页
+      howToInstallIos: 运行：bash {script}（KIRARA_IOS_SELFTEST=1 KIRARA_IOS_T4=1）→ 截图在 {evidenceDir}/；日志：`xcrun simctl get_app_container booted {bundleId} data` 下的 Documents/kirara.log。Windows 侧只能跑 klib 门禁。
+      stepsIos:
+        - action: "在 macOS 上跑 kirara_build({ project: '{key}', target: 'ios' })（= bash {script}，设备 {device}）"
+          expected: 构建 PASS + 模拟器装上并启动；截图写进 {evidenceDir}/
+        - action: 看脚本判定：`✅ 自检 PASS`（渲染 → Koin → 登录回调）与 `✅ T4 PASS`（WKWebView 跑到 SPA 就绪）
+          expected: 两条 ✅ 都要在；只有 `⚠️ 未见 SPA 就绪` = 网络/凭据/拦截页问题，别当「大概没事」
+        - action: 登录 → 自动进媒体页 → WKWebView 加载真实站点
+          expected: 落在媒体页而非登录页；是 Jellyfin 的 SPA，不是 nginx 拦截页或白屏
+        - action: 只有 simctl 做不到的事才开 DeviceHub 人肉复核
+          expected: 键盘/IME/手动点「手动登录」：open {simGui}
+        - action: 过一遍 iOS 静默坑（编译期抓不到）
+          expected: Swift 里是 doInitKoinIos()；Run Script 要 export JAVA_HOME；路由钩子 documentStart 且只认最后一个事件；setCookie 等回调再 load（完整清单见 P0 清单 §7/§10.3/§11.3）
+        - action: 打开与该改动相关的界面并操作
+          expected: null
+  server_app:
+    key: server_app
+    dir: kirara_server_app
+    title: Kirara Server APP Avalonia 桌面客户端
+    stack: '.NET 10（net10.0，WinExe）+ Avalonia 12.1.5 + CommunityToolkit.Mvvm 8.4.2'
+    tfm: net10.0
+    build:
+      cmd: dotnet
+      args:
+        - build
+        - Kirara_Server_APP.csproj
+        - '-c'
+        - Debug
+        - '-f'
+        - net10.0
+        - '--nologo'
+    run:
+      cmd: dotnet
+      args:
+        - run
+        - '--project'
+        - Kirara_Server_APP.csproj
+    publish:
+      cmd: dotnet
+      args:
+        - publish
+        - Kirara_Server_APP.csproj
+        - '-c'
+        - Release
+        - '-f'
+        - net10.0
+        - '--nologo'
+    specs: Kirara_Server_APP.slnx
+    docs:
+      - docs/README.md
+      - docs/开发调试指南.md
+      - docs/技术栈路线文档.md
+      - docs/Kirara Server APP 简化方案书.md
+    constraints:
+      - 界面 / 构建 / 启动 / 截图 / 控件树自动化一律走 automation/（PowerShell 5.1，脚本必须 UTF-8 with BOM），不另起一套
+      - 不修改 Views/、App.axaml、主题资源 / Design Tokens、业务逻辑、.csproj、app.manifest、签名 / 打包配置
+      - 不碰 kirara_server_studio/ 及其 automation/（那是 WinUI 3，流程不通用）；不修改 Git 全局配置；不提交 Git Commit（除非用户明确要求）
+      - 只操作 bin\Debug\net10.0\Kirara_Server_APP.exe：先按可执行文件绝对路径选进程 → 用 PID 取窗口 → 之后一律用 HWND；用户已运行的正式版 / Release 实例不动
+      - 交互只允许 automation/config/automation.json 的 safeInteractions（登录方式切换、密码明文切换）；禁止提交表单、输入凭据、点登录 / 注册 / 找回密码、关闭会话、删除数据
+      - 没跑出截图 / UIA 数据就不许说「界面已验证」—— 读源码 / XAML 不算视觉验证
+      - 应用是单实例（Global\KiraraServerAPP.SingleInstance）：已有实例在跑时新进程立刻退出，先 stop-app.ps1 或让用户关掉
+      - CDP 视觉树通道当前不可用（--cdp 报「调试服务启动失败」）：不要假装做过 XAML 级检查
+      - winapp ui list-windows 必须带 -a <pid>；整桌面枚举会长时间不返回
+      - 构建要求 0 警告 0 错误；日志和代码里不许出现明文账号密码（凭据 / 端点 / 目录三类文件都是加密信封）
+      - publish 必须显式带 -f net10.0（否则 NETSDK1129）
+    platforms:
+      default:
+        platforms:
+          - win32
+          - darwin
+        label: Avalonia 12 / .NET 10 (net10.0)
+    route:
+      repo: kirara[_\s-]*server[_\s-]*app
+      signals: avalonia|server[_\s-]*app|应用商店|我的应用|模板即应用|下载管理器|通行证|ad 域|邮箱验证码|--ui-audit|--selftest-data
+      ui: 应用商店|我的应用|模板即应用|下载管理器|通行证|ad 域|邮箱验证码|--ui-audit|截图
+    ui: true
+    docRules:
+      - id: stack
+        re: 技术栈|依赖|框架|版本|升级|nuget|avalonia|dotnet|\.net\b|架构|约束|构建|规范|平台|csproj|slnx|权限|红线|主题令牌|design tokens
+        reFlags: i
+        docs:
+          - docs/技术栈路线文档.md
+        why: 技术栈 / 依赖 / 架构 / 构建与约束变化 ⇒ 技术栈路线文档
+      - id: requirement
+        re: 需求|功能|交互|流程|体验|界面|ui\b|应用商店|我的应用|模板即应用|下载管理器|通行证|ad 域|邮箱验证码|登录|设置|页面|列表|通知|方案|接入
+        reFlags: i
+        docs:
+          - docs/Kirara Server APP 简化方案书.md
+        why: 功能 / 交互行为变化 ⇒ 方案书（逐屏界面规格与功能取舍）
+      - id: debug
+        re: 调试|运行|启动|截图|自检|ui-audit|selftest|日志|自动化|automation|uia|控件树|cdp|构建失败|报错
+        reFlags: i
+        docs:
+          - docs/开发调试指南.md
+        why: 运行 / 调试 / 自动化取证变化 ⇒ 开发调试指南
+      - id: readme
+        re: 安装|用法|使用说明|上手|发版|发布|版本号|下载|release|部署
+        reFlags: i
+        docs:
+          - README.md
+          - README.en.md
+        why: 安装 / 发版 / 用法变化 ⇒ README
+    mcp:
+      - Avalonia 桌面端：Windows 上走仓库自带的 automation/（run-visual-check.ps1 一键跑 environment-check → build → launch → list-windows → inspect-ui → capture → … → collect-report），产物在 automation/artifacts/；
+      - '  macOS 上走 scripts/macos-evidence.sh（应用自带 --screenshot 导出渲染帧 + --selftest-data 数据层自测）。'
+      - '  没有可用的桌面 MCP 时，用 pwsh 启动应用 + 系统截图，并在回执里写明「无 MCP，手工截图」。'
+    verify:
+      howToInstall: 运行：cd {dir} && {run}（或直接跑 bin/Debug/net10.0/Kirara_Server_APP）。应用是单实例：已有实例在跑时新进程会立刻退出。
+      steps:
+        - action: 构建产物为 0 警告 0 错误
+          expected: dotnet build 输出 0 Warning(s) / 0 Error(s)
+        - action: 启动应用（Windows：automation/scripts/run-visual-check.ps1；macOS：scripts/macos-evidence.sh）
+          expected: 主窗口出现并落在登录页（未登录是正常状态，不是缺陷）；单实例锁未被占用
+        - action: 打开与本次改动相关的页面，触发一次真实交互（只碰 safeInteractions 里的无副作用控件）
+          expected: null
+        - action: 截图取证（应用自带 --screenshot <file>，或 automation 的 capture.ps1）
+          expected: 截图文件真实存在且画面与改动一致；没截图不许写「界面已验证」
+        - action: '（若涉及数据层）跑 --selftest-data --selftest-out <file>'
+          expected: 数据层自测全部通过
+    release:
+      versionFrom:
+        - label: Kirara_Server_APP.csproj（<Version>）
+          file: Kirara_Server_APP.csproj
+          re: '<Version>([^<]+)</Version>'
+          reFlags: ''
+      bump: none
+      readme:
+        - README.md
+        - README.en.md

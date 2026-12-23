@@ -5,7 +5,15 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { docsForProject } from './docs.js';
-import { PROJECTS, SAFETY_RULES, buildLineFor, iosPlan, projectDir } from './projects.js';
+import {
+  buildLineFor,
+  getProjects,
+  getSafetyRules,
+  iosPlan,
+  projectDir,
+  unknownProjectMessage,
+} from './projects.js';
+import { loadContract } from './contract.js';
 import { resolveWorkspaceRoot } from './workspace.js';
 
 const CHAPTER_FILE_RE = /^(\d{1,3})-(.+)\.md$/i;
@@ -24,17 +32,29 @@ function hasValidChapterFiles(dirAbs) {
   }
 }
 
+/**
+ * 死链自检那一行的「下一步」指向真正持有这份清单的地方：有合同改 devloop.yml，没有合同改内置预设。
+ * 抽成纯函数是为了让两种来源都能被夹具覆盖（DSH 适配层只负责把它拼进那一行）。
+ */
+export function docIssuesHint(contractSource) {
+  return contractSource === 'contract' ? 'devloop.yml' : '内置预设 core/presets/kirara.json';
+}
+
 export function executeProfile(args = {}, opts = {}) {
   const base = resolveWorkspaceRoot(opts);
   const platform = opts.platform || process.platform;
-  const wanted = args.project
-    ? PROJECTS.filter((p) => p.key === args.project)
-    : PROJECTS;
+  // loadContract 只为拿到「真值来自哪」：项目清单本身仍走 getProjects（合同坏了要抛错，不能悄悄回落预设）。
+  const contract = loadContract(base);
+  const all = getProjects(base);
+  if (args.project && !all.some((p) => p.key === args.project)) {
+    throw new Error(unknownProjectMessage(args.project, base));
+  }
+  const wanted = args.project ? all.filter((p) => p.key === args.project) : all;
   const missing = [];
   const docIssues = [];
   const wantDoc = new Set(wanted.map((p) => p.key));
 
-  for (const p of PROJECTS) {
+  for (const p of all) {
     if (!wantDoc.has(p.key)) continue;
     const dir = projectDir(base, p);
     if (!existsSync(dir)) continue; // Single-repo fallback: uncloned repos don't trigger doc dead-link false alarms
@@ -98,20 +118,26 @@ export function executeProfile(args = {}, opts = {}) {
         : {}),
       present,
       checkoutStatus: present ? 'checked_out' : 'not_checked_out',
+      // 能力位（而不是项目名）决定渲染层给不给「界面改动先走 kirara_ui」这一行。
+      uiLoop: Boolean(p.uiLoop),
     };
   });
 
   return {
     workspaceRoot: base,
+    contractSource: contract.source,
+    ...(contract.source === 'contract' ? { contractFile: contract.file } : {}),
     projects,
-    safetyRules: SAFETY_RULES,
+    safetyRules: getSafetyRules(base),
     workflow: [
       '1. interpret — 读画像 + kirara_docs 检索，确定涉及端与影响面',
       '2. route — kirara_start 定路线：docs（纯 md / 免构建）、small（构建成功即完成）、full（需实机验证）',
       '3. 若需要用户拍板：不要猜，用内置 ask_user_question 挂起提问',
       '4. develop — 按约束改代码；纯文档变更直接改 md',
       '5. build — kirara_build 构建验证；mode=docs 不构建，mode=small 构建成功即结束',
-      '5.5（仅 media 的界面改动）kirara_ui 实时视觉环：plan → shot → 看图改 → review；收敛后再 build',
+      ...(all.some((p) => p.uiLoop)
+        ? [`5.5（仅 ${all.find((p) => p.uiLoop).key} 的界面改动）kirara_ui 实时视觉环：plan → shot → 看图改 → review；收敛后再 build`]
+        : []),
       '6. verify — kirara_verify 产出分步测试清单；UI 改动必经截图复核（purpose=ui-design）',
       '7. docsync — kirara_docsync 判断并同步 docs/ 下的 md：新功能 / BUG 修复都要走',
       '8. summary — kirara_summary 汇总变更/构建/清单/已同步文档/遗留风险',

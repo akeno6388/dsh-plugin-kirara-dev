@@ -530,7 +530,12 @@ try {
     '⚠️ 行点名了那条失效路径（相对仓库根）',
     (dirtyProfile.value.docIssues || []).join(', '),
   );
-  check(/请更新 PROJECTS/.test(dirtyProfile.text), '⚠️ 行给出可操作的下一步（更新 PROJECTS）');
+  // 这个临时工作区没有 devloop.yml（回落内置预设），所以下一步指向预设本身，而不是一个不存在的文件。
+  check(
+    /请更新 内置预设 core\/presets\/kirara\.json/.test(dirtyProfile.text),
+    '⚠️ 行给出可操作的下一步（无合同时指向内置预设）',
+    dirtyProfile.text.split('\n').filter((l) => /失效/.test(l)).join(' | '),
+  );
   writeFileSync(iosReadme, '# iosApp\n', 'utf8');
 
   // ── 14. 回执核验的新增 openIssue：截图逐字节重复 / blocked 缺 blockedBy / skipped 却复跑通过 ──
