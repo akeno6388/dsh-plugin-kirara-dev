@@ -78,6 +78,8 @@ await ctx.plugin(mod, {
   buildTimeoutMs: 1200000,
   uiLoopDir: join(tmpdir(), 'kirara-ui-loop-dispatch'),
   handoffDir: join(tmpdir(), 'kirara-handoff-dispatch'),
+  plansDir: join(tmpdir(), 'kirara-plans-dispatch'),
+  locksDir: join(tmpdir(), 'kirara-locks-dispatch'),
 });
 
 
@@ -194,6 +196,7 @@ const cases = args.includes('--smoke') ? [
   ['kirara_ui', { action: 'plan', platform: 'ios' }],
   ['kirara_ui', { action: 'status' }],
   ['kirara_ui', { action: 'review', platform: 'ios', issues: ['详情页卡片圆角 18 → 14'] }],
+  ['kirara_plan', { action: 'status' }],
 ];
 
 console.log(`\n=== 真宿主派发 ${cases.length} 次===`);

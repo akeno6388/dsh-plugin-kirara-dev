@@ -32,6 +32,7 @@ import {
   WORKSPACE_CONFIG_FILE,
 } from './workspace.js';
 import { briefMarkdown, CLOSE_PROMPT, handoffPrompt } from './prompts.js';
+import { checkWorkspaceWriteConflict } from './writer-lock.js';
 
 export const HANDOFF_RUN_RE = /^KH-\d{8}-\d{4}(?:-\d+)?$/;
 export const HANDOFF_SAFE_ID_RE = /^\d{8}-\d{6}-[A-Za-z0-9-]+$/;
@@ -545,6 +546,19 @@ export function executeHandoffOpen(args, opts = {}) {
     };
   }
   const dirRoot = handoffRoot(base, opts);
+  const writeConflict = checkWorkspaceWriteConflict(base, opts, {
+    checkSchemeA: false,
+    checkSchemeD: true,
+    checkLock: true,
+  });
+  if (writeConflict.blocked) {
+    return {
+      ok: false,
+      action: 'open',
+      error: writeConflict.error,
+      nextStep: '等待当前 Scheme D 计划或持锁进程结束后再发起 Scheme A 外协开单。',
+    };
+  }
   const handoffDocHits = opts.handoffDocHits ?? 5;
   const handoffDocLineChars = opts.handoffDocLineChars ?? 180;
   const violations = Array.isArray(opts.violations) ? opts.violations : [];

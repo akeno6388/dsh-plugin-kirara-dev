@@ -2,6 +2,7 @@ import { resolveWorkspaceRoot } from './workspace.js';
 import { resolveDshExecutable, resolveDshHome, resolveNodeScriptLaunch, spawnSafe } from './platform.js';
 import { handoffRoot, readLatestHandoff } from './handoff.js';
 import { clampText } from './budget.js';
+import { acquireWriterLock, checkWorkspaceWriteConflict, releaseWriterLock } from './writer-lock.js';
 
 export const ALLOWED_DELEGATE_PROFILES = new Set(['headless-ro', 'headless-docs']);
 
@@ -37,22 +38,39 @@ export async function executeDelegateDsh(args = {}, opts = {}) {
   }
 
   const base = resolveWorkspaceRoot(opts);
+  let lockNonce = '';
   if (profile === 'headless-docs') {
-    const dirRoot = handoffRoot(base, opts);
-    const latest = readLatestHandoff(dirRoot);
-    if (latest && latest.status === 'open') {
+    const conflict = checkWorkspaceWriteConflict(base, opts);
+    if (conflict.blocked) {
       return {
         ok: false,
         profile,
-        error:
-          `单写者锁拦截：当前工作区存在 status="open" 的交接任务（${latest.runId || latest.id}）。` +
-          '在外部实现者完成写入前，禁止委派可写 profile（headless-docs）并发修改文件。',
+        error: conflict.error,
       };
     }
+    const lockRes = acquireWriterLock(
+      base,
+      {
+        ownerType: 'scheme_c2',
+        ownerId: `headless-docs-${Date.now()}`,
+        executor: 'headless-docs',
+        pid: process.pid,
+      },
+      opts,
+    );
+    if (!lockRes.ok) {
+      return {
+        ok: false,
+        profile,
+        error: lockRes.error,
+      };
+    }
+    lockNonce = lockRes.lock.nonce;
   }
 
   const dshInfo = resolveDshExecutable(opts);
   if (!dshInfo.found) {
+    if (lockNonce) releaseWriterLock(base, { nonce: lockNonce }, opts);
     return {
       ok: false,
       profile,
@@ -80,17 +98,22 @@ export async function executeDelegateDsh(args = {}, opts = {}) {
   // 这里不再单独读 process.env.DSH_HOME —— 那会让宿主会话里的环境变量盖掉调用方显式指定的 dshHome。
   const dshHome = resolveDshHome(opts);
 
-  const r = await spawnSafe(launch.cmd, launch.args, {
-    cwd: base,
-    timeoutMs,
-    stdinText: task,
-    env: {
-      ...(opts.env || {}),
-      DSH_HOME: opts.env?.DSH_HOME || dshHome,
-      KIRARA_CALLER: 'antigravity',
-      DSH_WORKSPACE: base,
-    },
-  });
+  let r;
+  try {
+    r = await spawnSafe(launch.cmd, launch.args, {
+      cwd: base,
+      timeoutMs,
+      stdinText: task,
+      env: {
+        ...(opts.env || {}),
+        DSH_HOME: opts.env?.DSH_HOME || dshHome,
+        KIRARA_CALLER: 'antigravity',
+        DSH_WORKSPACE: base,
+      },
+    });
+  } finally {
+    if (lockNonce) releaseWriterLock(base, { nonce: lockNonce }, opts);
+  }
 
   const stdout = String(r.stdout || '').trim();
   const stderr = String(r.stderr || '').trim();

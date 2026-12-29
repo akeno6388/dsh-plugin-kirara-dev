@@ -102,7 +102,7 @@ try {
   process.exit(1);
 }
 
-const TOOL_NAMES = ['kirara_start', 'kirara_profile', 'kirara_docs', 'kirara_handoff', 'kirara_build', 'kirara_verify', 'kirara_summary', 'kirara_docsync', 'kirara_release_notes', 'kirara_release', 'kirara_ui'];
+const TOOL_NAMES = ['kirara_start', 'kirara_profile', 'kirara_docs', 'kirara_handoff', 'kirara_build', 'kirara_verify', 'kirara_summary', 'kirara_docsync', 'kirara_release_notes', 'kirara_release', 'kirara_ui', 'kirara_plan'];
 const definitions = new Map();
 for (const name of TOOL_NAMES) {
   const def = runtime.get(name);
@@ -209,7 +209,13 @@ const fakeMedia = join(tempRoot, 'Kirara_Media');
 mkdirSync(fakeMedia, { recursive: true });
 // apply 会捕获工作区路径，夹具必须独立挂载，不能只改原配置对象。
 const workspaceRuntime = runtime;
-runtime = createRuntime({ ...config, workspaceRoot: tempRoot });
+runtime = createRuntime({
+  ...config,
+  workspaceRoot: tempRoot,
+  plansDir: join(tempRoot, 'plans'),
+  locksDir: join(tempRoot, 'locks'),
+  handoffDir: join(tempRoot, 'handoff'),
+});
 
 /** 派发的统一出口：把宿主抛出的校验失败也变成可断言的数据。 */
 const dispatchTool = async (name, toolArgs) => {

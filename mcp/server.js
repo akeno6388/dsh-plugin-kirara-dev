@@ -21,6 +21,13 @@ import {
   readLatestHandoff,
 } from '../core/handoff.js';
 import { executeDelegateDsh } from '../core/delegate.js';
+import {
+  controlPlan,
+  dispatchPlan,
+  getPlanStatus,
+  submitPlan,
+} from '../core/plan.js';
+import { submitPlanReview } from '../core/plan-review.js';
 
 const require = createRequire(import.meta.url);
 const pkg = require('../package.json');
@@ -289,6 +296,104 @@ export const MCP_TOOLS = [
       additionalProperties: false,
     },
     handler: (args, opts) => executeDelegateDsh(args, opts),
+  },
+  {
+    name: 'kirara_plan_submit',
+    description:
+      'Scheme D: Import and validate a Markdown + structured JSON plan. preview=true validates without writing; preview=false creates a draft with planId and digest.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        markdown: { type: 'string', description: 'Full original Markdown plan content.' },
+        plan: { type: 'object', description: 'Structured plan JSON (schemaVersion=1).', additionalProperties: true },
+        preview: { type: 'boolean', description: 'true = validate and preview only without creating files.' },
+      },
+      required: ['markdown', 'plan'],
+      additionalProperties: false,
+    },
+    handler: (args, opts) => submitPlan(args, opts),
+  },
+  {
+    name: 'kirara_plan_dispatch',
+    description:
+      'Scheme D: Confirm and dispatch a draft plan or confirmed repair round to desktop DSH or headless-dev worker using expectedDigest.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        planId: { type: 'string', description: 'Plan ID (e.g. KP-20261229-001).' },
+        round: { type: 'integer', description: 'Round number (defaults to currentRound).' },
+        mode: { type: 'string', enum: ['desktop', 'headless'], description: 'Execution mode.' },
+        expectedDigest: { type: 'string', description: 'Digest confirmed from preview/submit or confirm_repair.' },
+        timeoutMs: { type: 'integer', description: 'Headless round timeout in ms (default 120 min).' },
+      },
+      required: ['planId', 'mode', 'expectedDigest'],
+      additionalProperties: false,
+    },
+    handler: (args, opts) => dispatchPlan(args, opts),
+  },
+  {
+    name: 'kirara_plan_status',
+    description:
+      'Scheme D: Inspect plan summary, progress, receipt, review, history, or paginated plan markdown. Supports bounded waitMs polling.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        planId: { type: 'string', description: 'Plan ID (defaults to latest).' },
+        detail: {
+          type: 'string',
+          enum: ['summary', 'progress', 'receipt', 'review', 'history', 'plan'],
+          description: 'View detail level (default: summary).',
+        },
+        round: { type: 'integer', description: 'Optional round number to inspect.' },
+        waitMs: { type: 'integer', description: 'Bounded wait for state change in ms (0-30000).' },
+        offset: { type: 'integer', description: 'Pagination offset.' },
+        limit: { type: 'integer', description: 'Pagination limit.' },
+      },
+      additionalProperties: false,
+    },
+    handler: (args, opts) => getPlanStatus(args, opts),
+  },
+  {
+    name: 'kirara_plan_review',
+    description:
+      'Scheme D: Submit independent review (accepted / changes_requested / inconclusive), confirm user-selected repair findings (action=confirm_repair), or archive (action=archive).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        planId: { type: 'string', description: 'Plan ID.' },
+        action: { type: 'string', enum: ['review', 'confirm_repair', 'archive'], description: 'Action (default: review).' },
+        round: { type: 'integer', description: 'Round number.' },
+        verdict: { type: 'string', enum: ['accepted', 'changes_requested', 'inconclusive'] },
+        summary: { type: 'string' },
+        reviewer: { type: 'string' },
+        categories: { type: 'object', additionalProperties: true },
+        findings: { type: 'array', items: { type: 'object', additionalProperties: true } },
+        notes: { type: 'string' },
+        archive: { type: 'boolean', description: 'Archive immediately when verdict=accepted.' },
+        findingIds: { type: 'array', items: { type: 'string' }, description: 'User-confirmed finding IDs for confirm_repair.' },
+        priorities: { type: 'array', items: { type: 'string' }, description: 'User-confirmed priorities (P0-P3) for confirm_repair.' },
+        review: { type: 'object', additionalProperties: true, description: 'Optional nested review object.' },
+      },
+      required: ['planId'],
+      additionalProperties: false,
+    },
+    handler: (args, opts) => submitPlanReview(args, opts),
+  },
+  {
+    name: 'kirara_plan_control',
+    description:
+      'Scheme D: Control plan lifecycle (pause, resume, unblock, cancel, recover stale dead lock). Cancel preserves all workspace edits.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        planId: { type: 'string', description: 'Plan ID (defaults to latest).' },
+        action: { type: 'string', enum: ['pause', 'resume', 'unblock', 'cancel', 'recover'] },
+        reason: { type: 'string', description: 'Optional reason note.' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    handler: (args, opts) => controlPlan(args, opts),
   },
 ];
 

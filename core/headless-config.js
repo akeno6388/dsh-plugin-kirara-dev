@@ -13,6 +13,7 @@ const HEADLESS_OR_BUILTIN_PROFILES = new Set([
   'headless',
   'headless-ro',
   'headless-docs',
+  'headless-dev',
   'acp',
   'sdk',
   'sdk-minimal',

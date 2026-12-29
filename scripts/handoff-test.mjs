@@ -158,10 +158,10 @@ async function callNamed(name, args) {
 }
 
 try {
-  // ── 0. 工具面：删掉 kirara_route、新增 kirara_handoff，总数仍是 11 ─────────────
+  // ── 0. 工具面：删掉 kirara_route、新增 kirara_handoff 与 kirara_plan，总数 = 12 ───
   console.log('=== 0. 工具面 ===');
   const names = [...registered.keys()].sort();
-  check(names.length === 11, `注册工具数 = ${names.length}（应 11）`, names.join(', '));
+  check(names.length === 12, `注册工具数 = ${names.length}（应 12）`, names.join(', '));
   check(!registered.has('kirara_route'), 'kirara_route 已并入 kirara_start（不再单独注册）');
   check(registered.has('kirara_handoff'), 'kirara_handoff 已注册');
   const startDef = registered.get('kirara_start');

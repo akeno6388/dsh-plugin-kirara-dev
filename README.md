@@ -4,7 +4,7 @@
 
 项目表不写死在代码里：工作区根放一份 `devloop.yml`，它就是**唯一真值**（项目、构建命令、平台矩阵、路由信号、文档规则、验证清单、发布流程都读它）；没有这份文件时回落到内置的 Kirara 三端预设。接新项目只写 YAML、零代码改动。
 
-同时支持 **DeepSeek Harness (DSH) 插件**（11 个原生工具）与 **Antigravity MCP Server**（10 个直调工具 + 2 个 Skills），并支持 Windows (`win32`) 与 macOS (`darwin`) 双平台协同。
+同时支持 **DeepSeek Harness (DSH) 插件**（12 个原生工具）、**MCP Server**（15 个直调与控制工具 + 4 个 Skills）与通用 CLI（`kirara-plan`），并支持 Windows (`win32`) 与 macOS (`darwin`) 双平台协同。
 
 ---
 
@@ -14,9 +14,10 @@
 - **智能路由与分章检索**：`kirara_start` 自动判定 `docs`（纯文档免构建）/ `small` / `full` 路线；`kirara_docs` 支持 `map` / `search` / `section` 三模式按章按需读取，避免数百 KB 的技术文档撑爆上下文。
 - **三端确定性构建**：固化 Desktop（WinUI 3 / .NET 10）、API（.NET 10）、Media（KMP Android + iOS）的实测可用构建命令，自动识别当前操作系统并跳过不支持的目标（`skipped_unsupported_platform`）。
 - **UI 实时视觉闭环**：`kirara_ui` 与 `kirara_verify` 联动 Xcode / Android MCP（或 `simctl` / `adb` 兜底截图），强制执行「截图 → P0/P1 修改清单 → 重截复核」闭环。
-- **双向跨端协作（DSH ↔ Antigravity）**：
-  - **方案 A（DSH 主控 → Antigravity）**：通过文件契约（`brief.md` / `receipt.json`）与 `/kirara-pickup` 零粘贴交接开发任务。
-  - **方案 C（Antigravity 主控 → DSH）**：通过零依赖 stdio MCP 直调核心逻辑（C1），并可通过 `/kirara-dsh` 无头委派只读审查或批量文档同步（C2）。
+- **双向跨端协作与计划驱动闭环（DSH ↔ Codex / Antigravity）**：
+  - **方案 A（DSH 主控 → 外部 Agent）**：通过文件契约（`brief.md` / `receipt.json`）与 `/kirara-pickup` 零粘贴交接开发任务。
+  - **方案 C（外部 Agent 主控 → DSH）**：通过零依赖 stdio MCP 直调核心逻辑（C1），并可通过 `/kirara-dsh` 无头委派只读审查或批量文档同步（C2）。
+  - **方案 D（外部 Plan Agent 主控 → 桌面或无头 DSH）**：通过 `$kirara-plan` / `$kirara-review`、5 个 `kirara_plan_*` MCP 工具、`kirara-plan` CLI 与原生 `kirara_plan` 工具，打通计划预览、确认派发、依赖调度、回执证据校验、独立验收与 P0–P3 多轮修复闭环（详见 [Plan-driven Development 文档](docs/plan-driven-development.md)）。
 - **文档同步与发布门禁**：`kirara_docsync` 基于改动路径与语义自动规划章节更新与 `99-变更记录`；`kirara_release` 统一 `_v<版本>` 命名、生成 `sha256sum` 校验文件，并在 README 未更新时自动拦截。
 
 ---
@@ -119,14 +120,18 @@ npm run doctor   # 7 项只读自检（第 0 项查 devloop.yml 合同；含 MCP
 | **发布流水线** | `kirara_release_notes` | 提取上个版本 tag 至 `HEAD` 的提交，按「新增功能 / 修复 / 内部整理 / 需人工判断」机械分桶并去重 |
 | | `kirara_release` | 执行各端打包脚本或 Docker 导出，按 `_v<版本>` 规范命名至桌面并生成 `sha256sum` 校验文件（含 README 更新门禁，`dryRun` 可预览） |
 | **跨模型交接** | `kirara_handoff` | `action=open` 生成九节交接包 `brief.md` 与 `prompt.md`；`action=close` 校验外部回执并可选执行 `stat` / `rerun` 构建复核 |
+| **计划驱动执行（方案 D）** | `kirara_plan` | 桌面或无头 DSH 执行端：`pickup` / `status` / `next` / `report` / `finish` / `pause` / `resume`，配合 `todo_write` 同步任务进度 |
 
-### Antigravity MCP 工具（10 个）
+### MCP 工具（15 个）
 
 `mcp/server.js` 通过 stdio 暴露以下工具（`kirara_release` 因具有不可逆发布副作用，仅在 DSH 侧保留）：
 
 - **直调核心（C1）**：`kirara_profile`、`kirara_docs`、`kirara_start`、`kirara_build`、`kirara_docsync`、`kirara_release_notes`
 - **方案 A 交接**：`kirara_handoff_pickup`、`kirara_handoff_submit_receipt`、`kirara_handoff_status`
 - **方案 C2 委派**：`kirara_delegate_dsh`（通过 stdin 安全调用本地 `dsh --profile <headless-ro|headless-docs>`）
+- **方案 D 计划驱动**：`kirara_plan_submit`、`kirara_plan_dispatch`、`kirara_plan_status`、`kirara_plan_review`、`kirara_plan_control`
+
+另提供通用本地 CLI `kirara-plan`（支持 `--json` / `--watch`）以及 `--client codex|antigravity|all` 安装选项。
 
 ---
 
@@ -294,6 +299,7 @@ projects:
 - [架构与项目画像](docs/architecture.md) —— 11 个工具的实现细节、`devloop.yml` 合同、分章文档层、路由信号与前缀缓存预算设计
 - [`devloop.yml` 合同样例](docs/examples/devloop.yml) —— 四项目完整合同（desktop / api / media / server_app），可整份复制后按需删改
 - [外部强模型交接](docs/handoff.md) —— `brief.md` 九节规范、回执契约与异常恢复机制
+- [计划驱动开发（Scheme D）](docs/plan-driven-development.md) —— 外部规划 + 桌面/无头 DSH 执行、独立验收与 P0–P3 修复闭环
 - [分章文档写作规范](docs/doc-conventions.md) —— 目录编号、`frontmatter`、锚点与结构审计规则
 - [自更新机制说明](docs/self-update.md) —— 热重载状态机、产物存储与回滚边界
 - [DSH 插件契约](docs/plugin-contract.md) —— DSH 插件加载规范与声明要求

@@ -75,18 +75,54 @@ describe('bin/kirara-setup.js', () => {
     assert.ok(existsSync(join(skillsDir, 'kirara-pickup', 'SKILL.md')));
     assert.ok(existsSync(join(skillsDir, 'kirara-pickup', '.kirara-source.json')));
     assert.ok(existsSync(join(skillsDir, 'kirara-dsh', 'SKILL.md')));
+    assert.ok(existsSync(join(skillsDir, 'kirara-plan', 'SKILL.md')));
+    assert.ok(existsSync(join(skillsDir, 'kirara-review', 'SKILL.md')));
     assert.ok(existsSync(join(dshHome, 'profiles', 'headless-ro', 'cordis.patch.yml')));
     assert.ok(existsSync(join(dshHome, 'profiles', 'headless-ro', 'package.json')));
     assert.ok(existsSync(join(dshHome, 'profiles', 'headless-ro', 'node_modules', '@kirara', 'dsh-plugin-kirara-dev', 'package.json')));
     assert.ok(existsSync(join(dshHome, 'profiles', 'headless-docs', 'cordis.patch.yml')));
     assert.ok(existsSync(join(dshHome, 'profiles', 'headless-docs', 'package.json')));
+    assert.ok(existsSync(join(dshHome, 'profiles', 'headless-dev', 'cordis.patch.yml')));
+    assert.ok(existsSync(join(dshHome, 'profiles', 'headless-dev', 'package.json')));
     assert.ok(existsSync(join(ws, '.kirara-workspace.json')));
 
     // 3. Doctor exits 0 with passing live MCP handshake
     const doc = spawnSync(process.execPath, [...commonArgs, '--doctor'], { encoding: 'utf8', env: testEnv });
     assert.equal(doc.status, 0, doc.stderr || doc.stdout);
     assert.match(doc.stdout, /4\. Live MCP Stdio Handshake/);
+    assert.match(doc.stdout, /6\. Scheme D Locks & Plans/);
     assert.match(doc.stdout, /\[PASS\]/);
+  });
+
+  it('supports --client codex respecting CODEX_HOME and --dry-run without modifying unrelated config', () => {
+    const ws = makeTemp('kirara-setup-codex-ws-');
+    mkdirSync(join(ws, 'Kirara_Media'), { recursive: true });
+    const sandboxHome = makeTemp('kirara-setup-codex-home-');
+    const codexHome = join(sandboxHome, 'codex-custom');
+    const dshHome = join(sandboxHome, 'dsh');
+    const userConfig = join(sandboxHome, 'kirara-dev-config.json');
+    mkdirSync(codexHome, { recursive: true });
+    writeFileSync(join(codexHome, 'config.toml'), '[mcp_servers."kirara-dev"]\ncommand = "node"\n', 'utf8');
+    const testEnv = { ...process.env, CODEX_HOME: codexHome, KIRARA_USER_CONFIG: userConfig };
+
+    const dry = spawnSync(
+      process.execPath,
+      [SETUP_BIN, '--client', 'codex', '--workspace', ws, '--dsh-home', dshHome, '--dry-run'],
+      { encoding: 'utf8', env: testEnv },
+    );
+    assert.equal(dry.status, 0, dry.stderr || dry.stdout);
+    assert.equal(existsSync(join(codexHome, 'skills', 'kirara-plan', 'SKILL.md')), false);
+    assert.match(dry.stdout, /Reusing existing Codex MCP server kirara-dev/);
+
+    const real = spawnSync(
+      process.execPath,
+      [SETUP_BIN, '--client', 'codex', '--workspace', ws, '--dsh-home', dshHome],
+      { encoding: 'utf8', env: testEnv },
+    );
+    assert.equal(real.status, 0, real.stderr || real.stdout);
+    assert.ok(existsSync(join(codexHome, 'skills', 'kirara-plan', 'SKILL.md')));
+    assert.ok(existsSync(join(codexHome, 'skills', 'kirara-review', 'SKILL.md')));
+    assert.ok(readFileSync(join(codexHome, 'config.toml'), 'utf8').includes('[mcp_servers."kirara-dev"]'));
   });
 
   it('inherits non-secret model routing from desktop profile, strips fake secrets, and warns when credential missing', () => {

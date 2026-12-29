@@ -196,7 +196,7 @@ const firstLive = run1.live;
 const names = [...first.keys()].sort();
 console.log(`  已注册 ${names.length} 个工具：${names.join(', ')}`);
 
-const EXPECTED = ['kirara_build', 'kirara_docs', 'kirara_docsync', 'kirara_handoff', 'kirara_profile', 'kirara_release', 'kirara_release_notes', 'kirara_start', 'kirara_summary', 'kirara_ui', 'kirara_verify'];
+const EXPECTED = ['kirara_build', 'kirara_docs', 'kirara_docsync', 'kirara_handoff', 'kirara_plan', 'kirara_profile', 'kirara_release', 'kirara_release_notes', 'kirara_start', 'kirara_summary', 'kirara_ui', 'kirara_verify'];
 const missing = EXPECTED.filter((n) => !first.has(n));
 const extra = names.filter((n) => !EXPECTED.includes(n));
 if (missing.length || extra.length) {
@@ -648,6 +648,17 @@ console.log('\n=== 8. kirara_handoff 的返回值预算（临时工作区，不�
       bad('kirara_handoff(close): 缺 status 的回执没有被拒（会让文档同步拿到半份事实）');
     } else {
       ok('kirara_handoff(close): 缺 status 被拒', reject.value.missing?.join(' / ') || reject.value.error);
+    }
+    // kirara_plan: 临时 plansDir / locksDir，不碰真实工作区
+    const planRun = await register(tmp, {
+      plansDir: join(tmp, 'plans'),
+      locksDir: join(tmp, 'locks'),
+    });
+    const planStatus = await exec(planRun.live, 'kirara_plan', { action: 'status' });
+    if (planStatus.text.length > BUDGET.narrativeHardCap + 200) {
+      bad(`kirara_plan(status): render ${planStatus.text.length} 字符超出预算 ${BUDGET.narrativeHardCap}`);
+    } else {
+      ok(`kirara_plan(status): ${planStatus.text.length} ≤ ${BUDGET.narrativeHardCap + 200} 字符`);
     }
   } finally {
     await rm(tmp, { recursive: true, force: true });

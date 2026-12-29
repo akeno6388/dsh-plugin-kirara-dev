@@ -30,19 +30,24 @@ import {
   inspectHeadlessModelAndCredentials,
   renderHeadlessPatch,
 } from '../core/headless-config.js';
+import { readWriterLock } from '../core/writer-lock.js';
+import { listPlanIds, planDirOf, readPlanMeta } from '../core/plan-store.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
 const PKG = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
 
-const SKILL_NAMES = ['kirara-pickup', 'kirara-dsh'];
-const HEADLESS_PROFILES = ['headless-ro', 'headless-docs'];
+const SKILL_NAMES = ['kirara-pickup', 'kirara-dsh', 'kirara-plan', 'kirara-review'];
+const CODEX_SKILL_NAMES = ['kirara-plan', 'kirara-review'];
+const HEADLESS_PROFILES = ['headless-ro', 'headless-docs', 'headless-dev'];
 
 export function parseCliArgs(argv) {
   const args = {
     workspace: '',
+    client: 'antigravity',
     antigravityMcpConfig: '',
     skillsDir: '',
+    codexSkillsDir: '',
     dshHome: '',
     sourceProfile: '',
     node: '',
@@ -59,6 +64,8 @@ export function parseCliArgs(argv) {
     else if (a === '--strict') args.strict = true;
     else if (a === '--write-workspace-config') args.writeWorkspaceConfig = true;
     else if (a === '--help' || a === '-h') args.help = true;
+    else if (a === '--client' && argv[i + 1]) args.client = argv[++i];
+    else if (a.startsWith('--client=')) args.client = a.slice('--client='.length);
     else if (a === '--workspace' && argv[i + 1]) args.workspace = argv[++i];
     else if (a.startsWith('--workspace=')) args.workspace = a.slice('--workspace='.length);
     else if (a === '--antigravity-mcp-config' && argv[i + 1]) args.antigravityMcpConfig = argv[++i];
@@ -66,6 +73,8 @@ export function parseCliArgs(argv) {
       args.antigravityMcpConfig = a.slice('--antigravity-mcp-config='.length);
     } else if (a === '--skills-dir' && argv[i + 1]) args.skillsDir = argv[++i];
     else if (a.startsWith('--skills-dir=')) args.skillsDir = a.slice('--skills-dir='.length);
+    else if (a === '--codex-skills-dir' && argv[i + 1]) args.codexSkillsDir = argv[++i];
+    else if (a.startsWith('--codex-skills-dir=')) args.codexSkillsDir = a.slice('--codex-skills-dir='.length);
     else if (a === '--dsh-home' && argv[i + 1]) args.dshHome = argv[++i];
     else if (a.startsWith('--dsh-home=')) args.dshHome = a.slice('--dsh-home='.length);
     else if (a === '--source-profile' && argv[i + 1]) args.sourceProfile = argv[++i];
@@ -142,15 +151,40 @@ function resolvePaths(cliArgs) {
       process.env.ANTIGRAVITY_SKILLS_DIR ||
       join(home, '.gemini', 'config', 'skills'),
   );
+  const codexHome = resolve(process.env.CODEX_HOME || join(home, '.codex'));
+  const codexSkillsDir = resolve(
+    cliArgs.codexSkillsDir || join(codexHome, 'skills'),
+  );
   const dshHome = resolveDshHome({ dshHome: cliArgs.dshHome });
   return {
     explicitWorkspace,
     workspaceRoot,
     mcpConfigPath,
     skillsDir,
+    codexHome,
+    codexSkillsDir,
     dshHome,
     userConfigFile: userConfigPath(),
   };
+}
+
+function hasCodexKiraraMcp(codexHome) {
+  const cfgToml = join(codexHome, 'config.toml');
+  if (existsSync(cfgToml)) {
+    try {
+      const content = readFileSync(cfgToml, 'utf8');
+      if (/\[mcp_servers\.["']?kirara-dev["']?\]/.test(content)) return { configured: true, source: cfgToml };
+    } catch {
+      /* ignore */
+    }
+  }
+  try {
+    const r = spawnSync('codex', ['mcp', 'get', 'kirara-dev'], { encoding: 'utf8', timeout: 5000, windowsHide: true });
+    if (r.status === 0) return { configured: true, source: 'codex mcp get' };
+  } catch {
+    /* ignore */
+  }
+  return { configured: false, source: 'missing' };
 }
 
 function copyDirRecursive(srcDir, dstDir) {
@@ -221,6 +255,8 @@ export async function liveMcpHandshake(workspaceRoot, timeoutMs = 10000) {
           const msg = JSON.parse(line);
           messages.push(msg);
           if (msg.id === 1 && msg.result) {
+            const serverVersion = msg.result?.serverInfo?.version || '';
+            child._kiraraServerVersion = serverVersion;
             child.stdin.write(
               JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }) + '\n',
             );
@@ -241,11 +277,17 @@ export async function liveMcpHandshake(workspaceRoot, timeoutMs = 10000) {
               'kirara_handoff_submit_receipt',
               'kirara_handoff_status',
               'kirara_delegate_dsh',
+              'kirara_plan_submit',
+              'kirara_plan_dispatch',
+              'kirara_plan_status',
+              'kirara_plan_review',
+              'kirara_plan_control',
             ];
             const missingTools = required.filter((n) => !names.includes(n));
             const forbiddenExposed = names.includes('kirara_release');
             finish({
               ok: invalidLines.length === 0 && missingTools.length === 0 && !forbiddenExposed,
+              serverVersion: child._kiraraServerVersion || '',
               toolCount: tools.length,
               tools: names,
               missingTools,
@@ -349,7 +391,8 @@ export async function runDoctor(cliArgs, log = console.log) {
             .join('; '),
   });
 
-  // 3. Antigravity MCP & Skills
+  // 3. Antigravity MCP & Skills (fail only when client is antigravity or all)
+  const checkAntigravity = cliArgs.client !== 'codex';
   let mcpOk = false;
   let mcpDetail = `missing ${paths.mcpConfigPath}`;
   if (existsSync(paths.mcpConfigPath)) {
@@ -372,8 +415,10 @@ export async function runDoctor(cliArgs, log = console.log) {
   const skillsOk = missingSkills.length === 0;
   checks.push({
     name: '3. Antigravity MCP & Skills',
-    status: mcpOk && skillsOk ? 'pass' : 'fail',
-    detail: `${mcpDetail}; skillsDir=${paths.skillsDir} (${skillsOk ? 'all present' : 'missing: ' + missingSkills.join(', ')})`,
+    status: mcpOk && skillsOk ? 'pass' : checkAntigravity ? 'fail' : 'warn',
+    detail: checkAntigravity
+      ? `${mcpDetail}; skillsDir=${paths.skillsDir} (${skillsOk ? 'all present' : 'missing: ' + missingSkills.join(', ')})`
+      : `skipped for --client codex (${mcpDetail}; skillsDir=${paths.skillsDir})`,
   });
 
   // 4. Live MCP Stdio Handshake
@@ -382,7 +427,7 @@ export async function runDoctor(cliArgs, log = console.log) {
     name: '4. Live MCP Stdio Handshake',
     status: hs.ok ? 'pass' : 'fail',
     detail: hs.ok
-      ? `initialize + tools/list ok (${hs.toolCount} tools, clean stdout)`
+      ? `initialize + tools/list ok (v${hs.serverVersion || '?'}, ${hs.toolCount} tools, clean stdout)`
       : `failed: ${hs.error || 'missing=' + (hs.missingTools || []).join(',') + ' forbiddenExposed=' + Boolean(hs.forbiddenExposed) + ' invalidStdout=' + (hs.invalidLines || []).length}`,
   });
 
@@ -414,12 +459,50 @@ export async function runDoctor(cliArgs, log = console.log) {
     name: '5. DSH & Headless Profiles',
     status: dshStatus,
     detail:
-      `dsh=${dshInfo.found ? `${dshInfo.path} (${dshInfo.source})` : 'not found (C1 MCP tools 100% ready; only C2 headless delegation needs DSH_BIN)'}; dshHome=${paths.dshHome} (` +
+      `dsh=${dshInfo.found ? `${dshInfo.path} (${dshInfo.source})` : 'not found (C1 MCP tools 100% ready; only C2/D headless needs DSH_BIN)'}; dshHome=${paths.dshHome} (` +
       (missingProfiles.length === 0
-        ? 'headless-ro & headless-docs ready'
+        ? 'headless-ro, headless-docs & headless-dev ready'
         : `missing profiles: ${missingProfiles.join(', ')}`) +
       `; ${modelSummary}; ${credSummary})`,
   });
+
+  // 6. Scheme D Writer Lock & Active Plans + Codex check (when client=codex/all)
+  const lock = readWriterLock(paths.workspaceRoot);
+  const planIds = listPlanIds(paths.workspaceRoot);
+  const activePlans = [];
+  for (const id of planIds) {
+    const m = readPlanMeta(planDirOf(paths.workspaceRoot, id));
+    if (m.ok && !['closed', 'cancelled'].includes(m.value.status)) {
+      activePlans.push(`${id}(${m.value.status})`);
+    }
+  }
+  const lockStatus = lock?.corrupted
+    ? 'fail'
+    : (lock && !lock.alive) || activePlans.length > 0
+      ? 'warn'
+      : 'pass';
+  const lockDetail = lock?.corrupted
+    ? `CORRUPTED writer.lock: ${lock.error}`
+    : lock
+      ? `writer.lock held by ${lock.ownerType}/${lock.ownerId} pid=${lock.pid} (${lock.alive ? 'alive' : 'STALE/DEAD'})`
+      : 'writer.lock absent';
+  checks.push({
+    name: '6. Scheme D Locks & Plans',
+    status: lockStatus,
+    detail: `${lockDetail}; incompletePlans=${activePlans.length ? activePlans.join(', ') : 'none'}`,
+  });
+
+  if (cliArgs.client === 'codex' || cliArgs.client === 'all') {
+    const codexMissing = CODEX_SKILL_NAMES.filter(
+      (s) => !existsSync(join(paths.codexSkillsDir, s, 'SKILL.md')),
+    );
+    const codexMcp = hasCodexKiraraMcp(paths.codexHome);
+    checks.push({
+      name: '7. Codex MCP & Skills',
+      status: codexMissing.length === 0 && codexMcp.configured ? 'pass' : 'warn',
+      detail: `skillsDir=${paths.codexSkillsDir} (${codexMissing.length === 0 ? 'all present' : 'missing: ' + codexMissing.join(', ')}); mcp=${codexMcp.configured ? codexMcp.source : 'not registered'}`,
+    });
+  }
 
   log('=== Kirara Dev Doctor Report ===');
   for (const c of checks) {
@@ -433,6 +516,12 @@ export async function runDoctor(cliArgs, log = console.log) {
 
 export async function runSetup(cliArgs, log = console.log) {
   const paths = resolvePaths(cliArgs);
+  const client = String(cliArgs.client || 'antigravity').trim().toLowerCase();
+  if (!['antigravity', 'codex', 'all'].includes(client)) {
+    throw new Error(`Unsupported --client value: ${client} (expected antigravity, codex, or all)`);
+  }
+  const installAntigravity = client === 'antigravity' || client === 'all';
+  const installCodex = client === 'codex' || client === 'all';
   const dryRun = cliArgs.dryRun === true;
   const nodeInfo = resolveNodeExecutable(cliArgs.node);
   const serverPath = join(REPO_ROOT, 'mcp', 'server.js');
@@ -444,57 +533,100 @@ export async function runSetup(cliArgs, log = console.log) {
     );
   }
 
-  // 1. Merge mcp_config.json
-  let existingMcp = {};
-  if (existsSync(paths.mcpConfigPath)) {
-    existingMcp = readJsonUtf8(paths.mcpConfigPath) || {};
-  }
-  const mergedMcp = {
-    ...existingMcp,
-    mcpServers: {
-      ...(existingMcp.mcpServers && typeof existingMcp.mcpServers === 'object'
-        ? existingMcp.mcpServers
-        : {}),
-      'kirara-dev': {
-        command: nodeInfo.path,
-        args: [serverPath, '--workspace', paths.workspaceRoot],
-        env: {
-          ...(existingMcp.mcpServers?.['kirara-dev']?.env &&
-          typeof existingMcp.mcpServers['kirara-dev'].env === 'object'
-            ? existingMcp.mcpServers['kirara-dev'].env
-            : {}),
-          KIRARA_WORKSPACE_ROOT: paths.workspaceRoot,
+  // 1. Antigravity MCP config & skills
+  if (installAntigravity) {
+    let existingMcp = {};
+    if (existsSync(paths.mcpConfigPath)) {
+      existingMcp = readJsonUtf8(paths.mcpConfigPath) || {};
+    }
+    const mergedMcp = {
+      ...existingMcp,
+      mcpServers: {
+        ...(existingMcp.mcpServers && typeof existingMcp.mcpServers === 'object'
+          ? existingMcp.mcpServers
+          : {}),
+        'kirara-dev': {
+          command: nodeInfo.path,
+          args: [serverPath, '--workspace', paths.workspaceRoot],
+          env: {
+            ...(existingMcp.mcpServers?.['kirara-dev']?.env &&
+            typeof existingMcp.mcpServers['kirara-dev'].env === 'object'
+              ? existingMcp.mcpServers['kirara-dev'].env
+              : {}),
+            KIRARA_WORKSPACE_ROOT: paths.workspaceRoot,
+          },
         },
       },
-    },
-  };
-  if (dryRun) {
-    actions.push(
-      `[dry-run] Would merge kirara-dev into ${paths.mcpConfigPath} (command=${nodeInfo.path} [${nodeInfo.source}], workspace=${paths.workspaceRoot})`,
-    );
-  } else {
-    if (existsSync(paths.mcpConfigPath)) {
-      copyFileSync(paths.mcpConfigPath, `${paths.mcpConfigPath}.bak`);
+    };
+    if (dryRun) {
+      actions.push(
+        `[dry-run] Would merge kirara-dev into ${paths.mcpConfigPath} (command=${nodeInfo.path} [${nodeInfo.source}], workspace=${paths.workspaceRoot})`,
+      );
+    } else {
+      if (existsSync(paths.mcpConfigPath)) {
+        copyFileSync(paths.mcpConfigPath, `${paths.mcpConfigPath}.bak`);
+      }
+      atomicWriteJson(paths.mcpConfigPath, mergedMcp);
+      actions.push(`Merged kirara-dev into ${paths.mcpConfigPath} (command=${nodeInfo.path})`);
     }
-    atomicWriteJson(paths.mcpConfigPath, mergedMcp);
-    actions.push(`Merged kirara-dev into ${paths.mcpConfigPath} (command=${nodeInfo.path})`);
+
+    for (const skill of SKILL_NAMES) {
+      const src = join(REPO_ROOT, 'skills', skill);
+      const dst = join(paths.skillsDir, skill);
+      if (dryRun) {
+        actions.push(`[dry-run] Would copy skill ${skill} -> ${dst}`);
+      } else {
+        copyDirRecursive(src, dst);
+        atomicWriteJson(join(dst, '.kirara-source.json'), {
+          name: skill,
+          repoRoot: REPO_ROOT,
+          version: PKG.version || '1.0.0',
+          copiedAt: new Date().toISOString(),
+        });
+        actions.push(`Installed skill ${skill} -> ${dst}`);
+      }
+    }
   }
 
-  // 2. Copy skills
-  for (const skill of SKILL_NAMES) {
-    const src = join(REPO_ROOT, 'skills', skill);
-    const dst = join(paths.skillsDir, skill);
-    if (dryRun) {
-      actions.push(`[dry-run] Would copy skill ${skill} -> ${dst}`);
+  // 2. Codex skills & MCP registration
+  if (installCodex) {
+    for (const skill of CODEX_SKILL_NAMES) {
+      const src = join(REPO_ROOT, 'skills', skill);
+      const dst = join(paths.codexSkillsDir, skill);
+      if (dryRun) {
+        actions.push(`[dry-run] Would copy Codex skill ${skill} -> ${dst}`);
+      } else {
+        copyDirRecursive(src, dst);
+        atomicWriteJson(join(dst, '.kirara-source.json'), {
+          name: skill,
+          repoRoot: REPO_ROOT,
+          version: PKG.version || '1.0.0',
+          copiedAt: new Date().toISOString(),
+        });
+        actions.push(`Installed Codex skill ${skill} -> ${dst}`);
+      }
+    }
+    const existingCodexMcp = hasCodexKiraraMcp(paths.codexHome);
+    if (existingCodexMcp.configured) {
+      actions.push(`Reusing existing Codex MCP server kirara-dev (${existingCodexMcp.source})`);
+    } else if (dryRun) {
+      actions.push(
+        `[dry-run] Would register Codex MCP server: codex mcp add kirara-dev -- ${nodeInfo.path} ${serverPath} --workspace ${paths.workspaceRoot}`,
+      );
     } else {
-      copyDirRecursive(src, dst);
-      atomicWriteJson(join(dst, '.kirara-source.json'), {
-        name: skill,
-        repoRoot: REPO_ROOT,
-        version: PKG.version || '1.0.0',
-        copiedAt: new Date().toISOString(),
-      });
-      actions.push(`Installed skill ${skill} -> ${dst}`);
+      const reg = spawnSync(
+        'codex',
+        ['mcp', 'add', 'kirara-dev', '--', nodeInfo.path, serverPath, '--workspace', paths.workspaceRoot],
+        { encoding: 'utf8', timeout: 10000, windowsHide: true },
+      );
+      if (reg.status === 0) {
+        actions.push(`Registered Codex MCP server kirara-dev via codex CLI`);
+      } else {
+        actions.push(
+          `[warn] Failed to auto-register Codex MCP server (${String(reg.stderr || reg.error?.message || reg.status).trim()}). ` +
+            `Run manually: codex mcp add kirara-dev -- "${nodeInfo.path}" "${serverPath}" --workspace "${paths.workspaceRoot}"`,
+        );
+      }
     }
   }
 
@@ -589,6 +721,9 @@ export async function runSetup(cliArgs, log = console.log) {
     }
   }
 
+  actions.push(
+    '[upgrade-note] Hot-update only syncs lib/, core/, and locale/. After upgrading to v0.7.0, re-run setup, reload MCP clients, and restart DSH.',
+  );
   for (const line of actions) log(line);
 
   if (dryRun) {
@@ -602,14 +737,16 @@ async function main() {
   if (cliArgs.help) {
     console.log(
       'Usage: kirara-setup [options]\n' +
+        '  --client <antigravity|codex|all> Target client (default: antigravity)\n' +
         '  --workspace <dir>               Workspace root (auto-detected if omitted)\n' +
         '  --antigravity-mcp-config <file> Path to Antigravity mcp_config.json\n' +
         '  --skills-dir <dir>              Target Antigravity skills directory\n' +
+        '  --codex-skills-dir <dir>        Target Codex skills directory (default: $CODEX_HOME/skills)\n' +
         '  --dsh-home <dir>                Target DSH home directory (auto-detected if omitted)\n' +
         '  --source-profile <name>         Desktop DSH profile to inherit model routing from\n' +
         '  --write-workspace-config        Write .kirara-workspace.json in workspaceRoot\n' +
         '  --dry-run                       Print planned changes without writing\n' +
-        '  --doctor                        Run read-only 6-point self-check (starts with the devloop.yml contract)\n' +
+        '  --doctor                        Run read-only self-check (contract, MCP, profiles, locks, plans)\n' +
         '  --strict                        Treat missing DSH/profiles as failure in doctor\n',
     );
     return;

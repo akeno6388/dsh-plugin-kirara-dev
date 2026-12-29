@@ -1,0 +1,33 @@
+# DSH Headless Dev Profile (Scheme D)
+# Verified against DSH 0.3.0-rc.5 (@deepseek-ai/dsh-base & @deepseek-ai/dsh-headless)
+# Used exclusively by core/plan-runner.js for confirmed Scheme D plans via `kirara_plan_dispatch(mode="headless")`.
+# Never added to core/delegate.js's ALLOWED_DELEGATE_PROFILES.
+
+- id: sandbox-policy
+  config:
+    mode: workspace-write
+    workspaceRoot: !!js process.env.DSH_WORKSPACE || process.cwd()
+
+- id: approval
+  config:
+    policy: never
+
+- id: credentials
+  disabled: false
+
+- id: permission
+  config:
+    defaultPreset: workspace-write
+    presets:
+      workspace-write:
+        sandbox: workspace-write
+        approval: never
+        name: workspace-write
+        description: Headless workspace-write plan execution profile.
+
+- id: tool-jobs
+  disabled: true
+
+- id: kirara-dev
+  config:
+    workspaceRoot: ''

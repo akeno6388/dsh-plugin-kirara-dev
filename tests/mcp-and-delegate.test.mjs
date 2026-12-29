@@ -73,7 +73,7 @@ function callMcpSession(workspaceRoot, requests) {
 }
 
 describe('mcp/server.js & core/delegate.js', () => {
-  it('serves initialize, tools/list (10 tools incl. kirara_release_notes), and tools/call with clean stdout', async () => {
+  it('serves initialize, tools/list (15 tools incl. Scheme D kirara_plan_*), and tools/call with clean stdout', async () => {
     const ws = makeWorkspace();
     const { responses, invalidStdout } = await callMcpSession(ws, [
       {
@@ -95,12 +95,17 @@ describe('mcp/server.js & core/delegate.js', () => {
     assert.equal(responses[0].result.serverInfo.name, 'kirara-dev');
 
     const toolNames = responses[1].result.tools.map((t) => t.name);
-    assert.equal(toolNames.length, 10);
+    assert.equal(toolNames.length, 15);
     assert.ok(toolNames.includes('kirara_release_notes'));
     assert.equal(toolNames.includes('kirara_release'), false);
     assert.ok(toolNames.includes('kirara_handoff_pickup'));
     assert.ok(toolNames.includes('kirara_handoff_submit_receipt'));
     assert.ok(toolNames.includes('kirara_delegate_dsh'));
+    assert.ok(toolNames.includes('kirara_plan_submit'));
+    assert.ok(toolNames.includes('kirara_plan_dispatch'));
+    assert.ok(toolNames.includes('kirara_plan_status'));
+    assert.ok(toolNames.includes('kirara_plan_review'));
+    assert.ok(toolNames.includes('kirara_plan_control'));
 
     assert.equal(responses[2].result.structuredContent.workspaceRoot, ws);
     assert.equal(responses[3].result.structuredContent.hasActive, false);
@@ -194,7 +199,15 @@ describe('mcp/server.js & core/delegate.js', () => {
       else process.env.KIRARA_CALLER = prevCaller;
     }
 
-    // 2. Single-writer lock when open handoff exists
+    // 2. Keep headless-dev out of kirara_delegate_dsh allowlist
+    const devBlocked = await executeDelegateDsh(
+      { profile: 'headless-dev', task: 'bypass plan' },
+      { workspaceRoot: ws },
+    );
+    assert.equal(devBlocked.ok, false);
+    assert.match(devBlocked.error, /headless-ro|headless-docs/);
+
+    // 3. Single-writer lock when open handoff exists
     executeHandoffOpen({ request: '在 Kirara_Media 修一个小样式', mode: 'small' }, { workspaceRoot: ws });
     const lockBlocked = await executeDelegateDsh(
       { profile: 'headless-docs', task: 'sync docs' },
