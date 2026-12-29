@@ -1,19 +1,8 @@
 /**
  * 真实宿主契约测试 —— 走 DSH **自己的**注册/调度链路，不用假 ctx。
  *
- * 为什么需要它：`selftest.mjs` 用假 `ctx.tools.register` 只证明「工具函数能跑」，
- * 从不经过宿主的 `ToolRuntime`。2026-10 的事故恰好就在那条路上：插件把宿主包声明成
- * `dependencies`，pnpm 把 `@deepseek-ai/dsh-tools` 铺进 profile，宿主于是加载了第二份
- * `dsh-tools` 副本 —— `TOOL_RUNTIME_SCHEDULER` 是两个不同的 Symbol，
- * `ctx.tools[SYMBOL].prepare(...)` 得到 `undefined`，**所有**工具调用（含内置 read/pwsh）
- * 都崩在 `Cannot read properties of undefined (reading 'prepare')`。
- *
- * 这个脚本做四件事：
- *   1. 用宿主安装目录那一份 `dsh-tools`（经模块拦截钩子，语义等同 app-boot 的
- *      `routeScoped`）构造**真实** cordis `Context` + **真实** `ToolRuntime`；
- *   2. 把插件 `apply()` 挂上去，逐个 `prepare()` 十一个工具，证明调度器存在且可派发；
- *   3. 对 `kirara_profile` 跑完整 `prepare → dispatch → finish`，证明结果真的产出；
- *   4. 断言「宿主作用域内不存在第二个物理副本」（模块身份唯一）。
+ * DSH 0.3 通过 ToolsService.setRoot 选择原生注册表，用 execute 派发工具。
+ * 复用宿主的定义校验、参数校验、执行和结果渲染流程。
  *
  * 用法：
  *   node scripts/contract-test.mjs                     # 优先测 profile 里已部署的副本
@@ -47,9 +36,9 @@ const check = (cond, label, detail) => (cond ? ok(label, detail) : bad(label, de
 
 // ── 0. 选定被测插件入口与宿主包目录 ─────────────────────────────────────────
 const dshHome = process.env.DSH_HOME || join(homedir(), '.dsh');
-const profileDir = join(dshHome, 'profiles', process.env.DSH_PROFILE || 'desktop');
+const profileDir = process.env.DSH_PROFILE_DIR || join(dshHome, 'profiles', process.env.DSH_PROFILE || 'desktop');
 const deployedDir = join(profileDir, 'node_modules', '@kirara', 'dsh-plugin-kirara-dev');
-const wantSource = args.includes('--from') && flagValue('--from') === 'source';
+const wantSource = flagValue('--from') === 'source';
 const useDeployed = !wantSource && existsSync(join(deployedDir, 'lib', 'impl.js'));
 const pluginRoot = useDeployed ? deployedDir : pluginDir;
 
@@ -74,22 +63,19 @@ console.log(`  已注册解析钩子；宿主 dsh-tools 版本 = ${hostToolsVers
 const cordisUrl = pathToFileURL(join(hostRoot, '@deepseek-ai', 'cordis', 'lib', 'index.js')).href;
 const toolsUrl = pathToFileURL(join(hostRoot, '@deepseek-ai', 'dsh-tools', 'lib', 'index.js')).href;
 const { Context } = await import(cordisUrl);
-const { ToolRuntime, TOOL_RUNTIME_SCHEDULER } = await import(toolsUrl);
+const { ToolsService, validateJsonSchemaValue } = await import(toolsUrl);
+const { NativeToolRegistry } = await import(pathToFileURL(join(hostRoot, '@deepseek-ai', 'dsh-tools', 'lib', 'pipeline.js')).href);
 
-// ── 2. 真实 Context + 真实 ToolRuntime ──────────────────────────────────────
-console.log('\n=== 2. 真实 cordis Context + ToolRuntime ===');
-const ctx = new Context();
-ctx.provide('systemPrompt', {
-  tools() {},
-  section() {},
-  getSectionOrder() {
-    return 0;
-  },
-});
-const runtime = new ToolRuntime(ctx, { mode: 'native' });
-check(typeof ctx.tools === 'object' && ctx.tools !== null, 'ToolRuntime 已作为 ctx.tools 服务挂载');
-const scheduler = runtime[TOOL_RUNTIME_SCHEDULER];
-check(scheduler !== undefined && typeof scheduler.prepare === 'function', 'TOOL_RUNTIME_SCHEDULER 可解析且带 prepare()', '这正是事故里为 undefined 的那个查表结果');
+// ── 2. 真实 Context + 真实 ToolsService ──────────────────────────────────────
+console.log('\n=== 2. 真实 cordis Context + ToolsService ===');
+function createRuntime(config) {
+  const ctx = new Context();
+  ctx.provide('systemPrompt', { tools() {}, section() {}, getSectionOrder() { return 0; } });
+  const registry = new ToolsService(ctx);
+  registry.setRoot(new NativeToolRegistry());
+  plugin.apply(ctx, config);
+  return registry;
+}
 
 // ── 3. 加载插件并 apply ─────────────────────────────────────────────────────
 console.log('\n=== 3. 加载插件并 apply() ===');
@@ -106,8 +92,9 @@ const config = {
   buildTimeoutMs: 1200000,
   buildLogTailLines: 60,
 };
+let runtime;
 try {
-  plugin.apply(ctx, config);
+  runtime = createRuntime(config);
   ok('apply(ctx, config) 未抛异常');
 } catch (error) {
   bad('apply(ctx, config) 抛异常', error?.message);
@@ -115,29 +102,15 @@ try {
   process.exit(1);
 }
 
-/** 从真实 ToolRuntime 取回定义（不同小版本内部结构不同，多路兜底）。 */
-function lookup(name) {
-  if (typeof runtime.get === 'function') {
-    const found = runtime.get(name);
-    if (found) return found;
-  }
-  const collection = runtime.layers?.global?.tools;
-  if (collection && typeof collection.get === 'function') {
-    const found = collection.get(name);
-    if (found) return found;
-  }
-  return undefined;
-}
-
 const TOOL_NAMES = ['kirara_start', 'kirara_profile', 'kirara_docs', 'kirara_handoff', 'kirara_build', 'kirara_verify', 'kirara_summary', 'kirara_docsync', 'kirara_release_notes', 'kirara_release', 'kirara_ui'];
 const definitions = new Map();
 for (const name of TOOL_NAMES) {
-  const def = lookup(name);
+  const def = runtime.get(name);
   if (def) definitions.set(name, def);
 }
-check(definitions.size === TOOL_NAMES.length, `真实 ToolRuntime 里找到全部 ${TOOL_NAMES.length} 个 kirara_* 定义`, definitions.size === TOOL_NAMES.length ? [...definitions.keys()].join(', ') : `只找到 ${definitions.size} 个：${[...definitions.keys()].join(', ') || '(无)'}`);
+check(definitions.size === TOOL_NAMES.length, `真实 ToolsService 里找到全部 ${TOOL_NAMES.length} 个 kirara_* 定义`, definitions.size === TOOL_NAMES.length ? [...definitions.keys()].join(', ') : `只找到 ${definitions.size} 个：${[...definitions.keys()].join(', ') || '(无)'}`);
 
-// ── 4. 每个工具过一遍真实调度器 prepare() ────────────────────────────────────
+// ── 4. 参数校验
 /** 按 JSON Schema 给必填参数造一个合法样本值。 */
 function sampleFor(name, schema) {
   if (Array.isArray(schema.enum) && schema.enum.length > 0) return schema.enum[0];
@@ -163,19 +136,18 @@ function sampleArgs(def) {
   return out;
 }
 
-console.log('\n=== 4. 真实调度器 prepare()（每个工具） ===');
+console.log('\n=== 4. 原生注册表参数校验 ===');
 for (const [name, def] of definitions) {
-  const exec = { callId: `contract-${name}`, name, arguments: sampleArgs(def), signal: new AbortController().signal };
-  try {
-    const prepared = await scheduler.prepare(exec);
-    if (prepared?.kind === 'dispatch' && prepared.exec?.name === name) {
-      ok(`${name}: prepare → dispatch`, `arguments = ${JSON.stringify(prepared.exec.arguments)}`);
-    } else {
-      bad(`${name}: prepare 未返回可派发执行`, `kind=${prepared?.kind} result=${JSON.stringify(prepared?.result?.content?.[0]?.text ?? '')}`);
-    }
-  } catch (error) {
-    bad(`${name}: prepare 抛异常`, error?.message);
-  }
+  const problems = validateJsonSchemaValue(def.parameters, sampleArgs(def), '');
+  check(problems.length === 0, name, problems.join(', '));
+}
+
+async function execute(name, args) {
+  const { results } = await runtime.execute({
+    calls: [{ id: 'contract-' + name, name, arguments: JSON.stringify(args) }],
+    signal: new AbortController().signal,
+  });
+  return results[0].result;
 }
 
 // ── 5. presentCall 视图（客户端渲染用的那份） ────────────────────────────────
@@ -198,18 +170,9 @@ for (const [name, def] of definitions) {
   check(problems.length === 0, `${name}: 视图合法`, problems.length ? problems.join('; ') : `${JSON.stringify(view).slice(0, 96)}`);
 }
 
-// ── 6. 完整链路：prepare → dispatch → finish（只读工具） ─────────────────────
-console.log('\n=== 6. 完整链路 prepare → dispatch → finish（kirara_profile） ===');
+console.log('\n=== 6. 执行 kirara_profile ===');
 try {
-  const prepared = await scheduler.prepare({
-    callId: 'contract-profile-full',
-    name: 'kirara_profile',
-    arguments: {},
-    signal: new AbortController().signal,
-  });
-  check(prepared?.kind === 'dispatch', 'dispatch 前检查通过');
-  const dispatched = await scheduler.dispatch(prepared.exec);
-  const finished = await scheduler.finish(prepared.exec, dispatched.result);
+  const finished = await execute('kirara_profile', {});
   const text = (finished.content ?? []).map((block) => block.text ?? '').join('\n');
   check(finished.isError !== true, '工具体执行成功（isError 非 true）', `content blocks = ${finished.content?.length ?? 0}`);
   check(text.length > 0, '产出非空文本内容');
@@ -237,29 +200,21 @@ try {
 // 恰好干净。夹具此前只检查 `prepare()` 的形状，从不检查**返回值**。
 // 这一节把 8 个工具全部真派发一次（临时空 root，毫秒级），外加 kirara_build 的两种退出码。
 console.log('\n=== 6.5 工具返回值 lossless JSON 边界（11 个工具真派发） ===');
-const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+const { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
 const { tmpdir } = await import('node:os');
 const { isJsonValue, snapshotJsonValue } = await import(pathToFileURL(join(hostRoot, '@deepseek-ai', 'dsh-util-values', 'lib', 'index.js')).href);
 
 const tempRoot = mkdtempSync(join(tmpdir(), 'kirara-contract-'));
 const fakeMedia = join(tempRoot, 'Kirara_Media');
 mkdirSync(fakeMedia, { recursive: true });
-const savedWorkspaceRoot = config.workspaceRoot;
-config.workspaceRoot = tempRoot; // resolveRoot 每次现读，所以改这个引用即可
+// apply 会捕获工作区路径，夹具必须独立挂载，不能只改原配置对象。
+const workspaceRuntime = runtime;
+runtime = createRuntime({ ...config, workspaceRoot: tempRoot });
 
 /** 派发的统一出口：把宿主抛出的校验失败也变成可断言的数据。 */
 const dispatchTool = async (name, toolArgs) => {
-  const prepared = await scheduler.prepare({
-    callId: `contract-out-${name}`,
-    name,
-    arguments: toolArgs,
-    signal: new AbortController().signal,
-  });
-  if (prepared?.kind !== 'dispatch') return { stage: 'prepare', prepared };
   try {
-    const dispatched = await scheduler.dispatch(prepared.exec);
-    const finished = await scheduler.finish(prepared.exec, dispatched.result);
-    return { stage: 'done', finished };
+    return { stage: 'done', finished: await execute(name, toolArgs) };
   } catch (error) {
     return { stage: 'threw', error };
   }
@@ -267,10 +222,9 @@ const dispatchTool = async (name, toolArgs) => {
 
 /** 判定一次派发结果：宿主拒收时会是一个 isError 结果，正文带 invalid output / lossless JSON。 */
 const inspectOutcome = (name, outcome) => {
-  if (outcome.stage === 'prepare') return `prepare 未放行（kind=${outcome.prepared?.kind}）`;
   if (outcome.stage === 'threw') return `抛异常：${outcome.error?.message ?? outcome.error}`;
   const text = (outcome.finished?.content ?? []).map((block) => block?.text ?? '').join('\n');
-  if (/returned invalid output|not lossless JSON|non-lossless JSON/.test(text)) {
+  if (!text || /returned invalid output|not lossless JSON|non-lossless JSON|tool not found|invalid arguments/i.test(text)) {
     return `宿主拒收返回值：${text.split('\n').slice(0, 3).join(' / ')}`;
   }
   const blocks = outcome.finished?.content ?? [];
@@ -314,7 +268,12 @@ try {
     [`build-fail-${3}`, 3, 'kirara_build 构建失败且无 APK'],
   ]) {
     writeStable(join(fakeMedia, 'gradlew.bat'), `@echo off\r\nexit /b ${exitCode}\r\n`);
-    const outcome = await dispatchTool('kirara_build', { project: 'media' });
+    if (process.platform !== 'win32') {
+      const script = join(fakeMedia, 'gradlew');
+      writeStable(script, `#!/bin/sh\nexit ${exitCode}\n`);
+      chmodSync(script, 0o755);
+    }
+    const outcome = await dispatchTool('kirara_build', { project: 'media', target: 'android' });
     const problem = inspectOutcome('kirara_build', outcome);
     if (problem !== undefined) {
       bad(`${title}: 返回值为 lossless JSON`, `${problem}\n      ← 可选键（exitCode / artifact）必须用条件展开省略，不能写成 undefined。`);
@@ -322,6 +281,7 @@ try {
     }
     // 可选键被省略后，render 必须退化成 n/a 而不是把 undefined 抖给用户看。
     const statusLine = (outcome.finished?.content?.[0]?.text ?? '').split('\n')[0];
+    if (!statusLine.includes('exit=' + exitCode + ')')) bad(title + ' 退出码不符', statusLine);
     if (/undefined/.test(statusLine)) {
       bad(`${title}: 状态行不得出现 undefined 字样`, statusLine);
       continue;
@@ -479,7 +439,7 @@ try {
 } catch (error) {
   bad('6.5 节自身抛异常', error?.stack?.split('\n').slice(0, 6).join('\n'));
 } finally {
-  config.workspaceRoot = savedWorkspaceRoot;
+  runtime = workspaceRuntime;
   rmSync(tempRoot, { recursive: true, force: true });
 }
 
@@ -514,13 +474,16 @@ if (args.includes('--live-build')) {
 // 夹具里发布脚本是假的，但**插件自己的每一步都是真的**：真读版本文件、真按正则找产物、
 // 真 Copy-Item、真流式计算 SHA256、真写校验码。真实 dotnet / gradle / docker 不进夹具 ——
 // 那是分钟级且会产出真实分发物的操作，属于「人拍板后执行」的范畴，不是夹具该做的。
+if (process.platform === 'win32') await testWindowsRelease();
+else console.log('跳过仅适用于 Windows 的 PowerShell 发布脚本夹具');
+
+async function testWindowsRelease() {
 console.log('\n=== 6.7 发布链路端到端（假发布脚本 + 真实文件系统） ===');
 const { createHash } = await import('node:crypto');
 const releaseRoot = mkdtempSync(join(tmpdir(), 'kirara-release-'));
 const releaseOut = join(releaseRoot, 'out');
 mkdirSync(releaseOut, { recursive: true });
-const savedRootRel = config.workspaceRoot;
-config.workspaceRoot = releaseRoot;
+runtime = createRuntime({ ...config, workspaceRoot: releaseRoot });
 try {
   // ── 夹具 1：desktop（collect 模式）—— 脚本产出固定名，_v 后缀与校验码由插件补 ──
   const deskDir = join(releaseRoot, 'Kirara_Server_Studio');
@@ -705,8 +668,10 @@ try {
 } catch (error) {
   bad('6.7 节自身抛异常', error?.stack?.split('\n').slice(0, 6).join('\n'));
 } finally {
-  config.workspaceRoot = savedRootRel;
+  runtime = workspaceRuntime;
   rmSync(releaseRoot, { recursive: true, force: true });
+}
+
 }
 
 // ── 7. 模块身份唯一性（事故根因守卫） ────────────────────────────────────────
@@ -726,7 +691,7 @@ if (others.length === 0) {
   const profileLeak = others.some((line) => line.startsWith('profile:'));
   const detail = others.join('；');
   if (profileLeak) {
-    bad('profile 里出现了 dsh-tools 物理副本', `${detail} ← 这就是 undefined.prepare() 的成因，跑 node scripts/deploy.mjs 清理`);
+    bad('profile 里出现了 dsh-tools 物理副本', `${detail} ← 存在重复模块，跑 node scripts/deploy.mjs 清理`);
   } else {
     ok('profile 里没有 dsh-tools 副本', `${detail}（插件目录的开发副本不参与部署，无影响）`);
   }

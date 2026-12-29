@@ -18,9 +18,9 @@
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolvePaths } from './deploy.mjs';
 
@@ -45,10 +45,10 @@ console.log(`  profile 层 localPrefix = ${profileNodeModules}`);
 if (!existsSync(join(deployedDir, 'lib', 'index.js'))) {
   check(false, 'profile 里存在已部署的插件副本', `${deployedDir} 不存在 —— 先跑 node scripts/deploy.mjs`);
 } else {
-  const req = createRequire(join(deployedDir, 'lib', 'index.js'));
+  const req = createRequire(realpathSync(join(deployedDir, 'lib', 'index.js')));
   for (const dep of HOST_PACKAGES) {
     const paths = req.resolve.paths(dep) ?? [];
-    const inProfile = paths.filter((p) => p === profileNodeModules || p.startsWith(profileNodeModules + '\\'));
+    const inProfile = paths.filter((p) => p === profileNodeModules || p.startsWith(profileNodeModules + sep));
     const hits = inProfile.filter((p) => existsSync(join(p, ...dep.split('/'))));
     if (hits.length === 0) {
       console.log(`  ✓ ${dep}: 无本地物理候选 → 判定 interception（由宿主安装提供）`);
@@ -80,7 +80,7 @@ check(
   HOST_PACKAGES.map((n) => `${n}@${manifest.peerDependencies?.[n] ?? '(缺失)'}`).join(', '),
 );
 
-console.log('\n=== 3) 真实 ToolRuntime 契约（委托 contract-test.mjs） ===');
+console.log('\n=== 3) 真实 ToolsService 契约（委托 contract-test.mjs） ===');
 const run = spawnSync(process.execPath, [join(here, 'contract-test.mjs'), ...process.argv.slice(2)], { stdio: 'inherit' });
 if (run.status !== 0) failures += 1;
 

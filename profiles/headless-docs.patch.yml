@@ -1,5 +1,5 @@
 # DSH Headless Docs-Sync Profile (Scheme C2)
-# Verified against DSH 0.2.2-rc.3 (@deepseek-ai/dsh-base & @deepseek-ai/dsh-headless)
+# Verified against DSH 0.3.0-rc.5 (@deepseek-ai/dsh-base & @deepseek-ai/dsh-headless)
 # Used by Antigravity via kirara_delegate_dsh(profile="headless-docs") for batch
 # technical-stack doc updates when no open Scheme A handoff holds the write lock.
 

@@ -1,11 +1,5 @@
 /**
- * 真宿主派发回归 —— 走**现行**的 `ctx.tools.setExecutor()` + native 执行器，
- * 把 11 个 kirara_* 逐个真派发一遍，证明「宿主接受返回值」。
- *
- * 为什么不是 contract-test.mjs：那一份依赖 `TOOL_RUNTIME_SCHEDULER` 这个导出符号，
- * 而 0.2.2-rc.1 起宿主改成了「ToolsService.setExecutor + @deepseek-ai/dsh-tool-executor-native」，
- * 符号不再导出 ⇒ contract-test 在本机宿主上从第 2 节就整段红（与插件改动无关，
- * 见 docs/troubleshooting.md 事故六）。这一份用**现行** API，因此能真跑。
+ * DSH 0.3 宿主原生注册表的跨平台派发回归。
  *
  * 它守的是那个踩过两次的坑：返回值的可选键不能是**显式 undefined**
  * （宿主对返回值做 lossless JSON 快照 + output.schema 校验，一次拒收就是
@@ -13,13 +7,15 @@
  * 的那一轮必须跑它。
  *
  * 用法：
+ *   node scripts/host-dispatch.mjs --smoke          # 仅读项目画像和文档
  *   node scripts/host-dispatch.mjs                  # 测 profile 里已部署的副本
  *   node scripts/host-dispatch.mjs --from source    # 测源码树
  *   node scripts/host-dispatch.mjs --host <node_modules 绝对路径>   # 显式指定宿主包目录
  *
  * 退出码 0 = 全部被接受；1 = 有工具被拒。
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { register } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -33,7 +29,7 @@ const flagValue = (name) => {
   return inline?.slice(name.length + 1);
 };
 
-const wantSource = args.includes('--from') && flagValue('--from') === 'source';
+const wantSource = flagValue('--from') === 'source';
 // ⚠️ profile 目录名不一定等于 `desktop`（本机是 desktop-017），优先用宿主导出的 DSH_PROFILE_DIR。
 const profileDir =
   process.env.DSH_PROFILE_DIR ||
@@ -49,41 +45,41 @@ console.log('=== 被测对象 ===');
 console.log(`  插件入口  : ${join(pluginRoot, 'lib', 'impl.js')}（${useDeployed ? 'profile 已部署副本' : '源码树'}）`);
 console.log(`  宿主包目录: ${hostRoot}`);
 
-if (!existsSync(join(hostRoot, '@deepseek-ai', 'dsh-tool-executor-native', 'lib', 'index.js'))) {
-  console.error(`  ✗ 宿主包目录里没有 @deepseek-ai/dsh-tool-executor-native：${hostRoot}`);
+if (!existsSync(join(hostRoot, '@deepseek-ai', 'dsh-tool-registry-native', 'lib', 'index.js'))) {
+  console.error(`  ✗ 宿主包目录里没有 @deepseek-ai/dsh-tool-registry-native：${hostRoot}`);
   console.error('    用 --host 指向一个含宿主包安装的 node_modules 目录。');
   process.exit(2);
 }
 
 const { Context } = await load('@deepseek-ai/cordis/lib/index.js');
 const { ToolsService } = await load('@deepseek-ai/dsh-tools/lib/index.js');
-const nativeExec = await load('@deepseek-ai/dsh-tool-executor-native/lib/index.js');
+const nativeRegistry = await load('@deepseek-ai/dsh-tool-registry-native/lib/index.js');
 
 const ctx = new Context();
 // ToolsService 的构造只用到 systemPrompt.tools(cb)（注册投影函数），给个最小 stub 即可。
 ctx.provide('systemPrompt', { tools: () => () => {} });
-ctx.plugin(ToolsService);
-await new Promise((r) => setTimeout(r, 30));
-ctx.plugin(nativeExec);
-await new Promise((r) => setTimeout(r, 30));
+await ctx.plugin(ToolsService);
+await ctx.plugin(nativeRegistry);
 if (ctx.tools === undefined) {
   console.error('  ✗ ToolsService 未挂载');
   process.exit(2);
 }
 console.log('  ✓ 真实 cordis Context + ToolsService + native 执行器已就位');
 
+process.env.DSH_HOST_NODE_MODULES = hostRoot;
+register('./host-interception.mjs', import.meta.url);
 const mod = await import(`${pathToFileURL(join(pluginRoot, 'lib', 'impl.js')).href}?v=${Date.now()}`);
 const workspaceRoot = process.env.DSH_WORKSPACE || dirname(pluginDir);
 // uiLoopDir 指到临时目录：kirara_ui 的 review 会**写**状态，
 // 落在真实仓库里就会改掉「这一轮到底看没看过」的事实（那是给 kirara_verify/summary 读的）。
 // handoffDir 同理：kirara_handoff(open) 会写交接包，挂在真实工作区就会在三个仓库旁边留下 .kirara-dev/。
-ctx.plugin(mod, {
+await ctx.plugin(mod, {
   workspaceRoot,
   buildTimeoutMs: 1200000,
   uiLoopDir: join(tmpdir(), 'kirara-ui-loop-dispatch'),
   handoffDir: join(tmpdir(), 'kirara-handoff-dispatch'),
 });
-await new Promise((r) => setTimeout(r, 60));
+
 
 let failures = 0;
 const ok = (m, d) => console.log(`  ✓ ${m}${d ? `\n      ${d}` : ''}`);
@@ -109,7 +105,10 @@ async function dispatch(name, callArgs) {
 //   - profile 的 media（带 ios 块）、docsync 的 iOS 规则
 //   - start 的 detail=full / detail=route 两条返回形状（后者是原 kirara_route 的分支）
 //   - handoff 的 open（写交接包）与 close（读外部回执、写 report.md/report.json）
-const cases = [
+const cases = args.includes('--smoke') ? [
+  ['kirara_profile', { project: 'media' }],
+  ['kirara_docs', { project: 'media', mode: 'map' }],
+] : [
   ['kirara_profile', { project: 'media' }],
   ['kirara_build', { project: 'media', target: 'ios-klib' }],
   ['kirara_build', { project: 'media', target: 'ios' }],
@@ -197,13 +196,13 @@ const cases = [
   ['kirara_ui', { action: 'review', platform: 'ios', issues: ['详情页卡片圆角 18 → 14'] }],
 ];
 
-console.log(`\n=== 真宿主派发 ${cases.length} 次（含 iOS 分支）===`);
+console.log(`\n=== 真宿主派发 ${cases.length} 次===`);
 for (const [name, callArgs] of cases) {
   const label = `${name}(${JSON.stringify(callArgs).slice(0, 56)})`;
   try {
     const { settled } = await dispatch(name, callArgs);
     const text = (settled?.content ?? []).map((b) => b?.text ?? '').join('');
-    if (/invalid output|not lossless|unsupported JSON schema/i.test(text)) {
+    if ((args.includes('--smoke') && settled?.isError) || /invalid output|not lossless|unsupported JSON schema/i.test(text)) {
       bad(`${label}: 返回值被宿主拒收`, text.slice(0, 240));
       continue;
     }

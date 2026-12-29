@@ -26,12 +26,14 @@
 | 组件 | 用途 |
 | --- | --- |
 | **Node.js >= 20** | 运行 MCP Server、安装脚本与测试 |
-| **DSH 0.2.x** | 插件宿主环境（`peerDependencies`: `@deepseek-ai/dsh-tools@^0.2.0-rc.2`） |
+| **DSH ^0.3.0-rc.5** | 桌面与无头插件宿主 |
 | **Kirara 三端仓库** | 被编排的工作区（至少包含你需要开发的那一端）；也可以是任意仓库 + 工作区根的 `devloop.yml` |
 | **.NET 10 SDK + WinUI 3** | 构建 `desktop`（仅 Windows）与 `api` |
 | **JDK 17 + Android SDK** | 构建 `media` Android 端（`target=android`） |
 | **macOS + Xcode (Apple Silicon)** | 构建 `media` iOS 端（`ios-framework` / `ios` 模拟器截图） |
 | **Docker Desktop / Inno Setup 6** | 分别用于 `api` 镜像打包与 `desktop` 安装包发布 |
+
+本版以 DSH `0.3.0-rc.5` 为测试基准，`engines.dsh` 为 `^0.3.0-rc.5`。宿主提供 DSH 工具服务和 Schemastery，清单将它们标为可选 peer 以避免 pnpm 重复安装。由 0.2 系列升级时，需要重新安装插件并完全重启宿主。插件面板的同步更新不会替换 `package.json`。
 
 > **提示**：仅使用路由、文档检索、文档同步与跨端交接时，无需安装各端编译工具链。
 

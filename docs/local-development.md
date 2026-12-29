@@ -64,25 +64,11 @@ node scripts/deploy.mjs --enable    # 追加到 bundles 末尾
 node scripts/deploy.mjs --disable   # 临时摘除（隔离插件排查时不必手改 JSON）
 ```
 
-### 2. 物化 profile 依赖树
+### 2. 安装并检查插件
 
-`profiles/desktop` 是 pnpm workspace（`nodeLinker: hoisted`），需要让 pnpm 把 bundle 铺到
-`profiles/desktop/node_modules`。DSH 自带 pnpm（系统 PATH 上没有），用 Node 跑它即可 —— 把第一段换成本机 DSH 的安装目录：
+先备份目标 profile。设置 `DSH_PROFILE_DIR` 指向其绝对路径，运行 `node scripts/deploy.mjs`。脚本优先使用宿主提供的 pnpm，找不到时从 PATH 启动 pnpm。安装时刷新锁文件、跳过生命周期脚本，保留现有 `node_modules`，随后比对源码和安装副本。仅检查时运行 `node scripts/deploy.mjs --check`。
 
-```powershell
-node "<DSH 安装目录>\resources\runtime\pnpm\bin\pnpm.cjs" `
-  install --dir "$env:USERPROFILE\.dsh\profiles\desktop" --no-frozen-lockfile
-```
-
-更省事的做法是直接跑仓库里的部署脚本，它会先清空 `node_modules`、再重装、然后校验不变量
-（`file:` 安装是拷贝，pnpm 不会主动重建被改动过的副本 —— 实测「Already up to date」会骗过你）：
-
-```powershell
-node scripts/deploy.mjs           # 重新部署 + 校验
-node scripts/deploy.mjs --check   # 只校验，不写入
-```
-
-pnpm 会报 `Issues with peer dependencies found` —— 这是**预期**的，宿主包不该被装进 profile。
+DSH 0.3 的 `engines.dsh` 决定宿主是否接纳插件。把宿主模块列为可选 peer，可以阻止 pnpm 自动引入第二套运行时。升级清单需要重新安装并重启宿主。
 
 可用环境变量覆盖：`DSH_HOME`（默认按 `resolveDshHome()` 探测：`EduWork-ECNU` 安装根下的
 `data\eduwork-chatecnu-electron\dsh` → `%APPDATA%\eduwork-chatecnu-electron\dsh` → `~/.dsh`）、
@@ -159,8 +145,8 @@ node scripts\host-dispatch.mjs --host <宿主 node_modules>   # 4) 真宿主派�
 | `selftest.mjs` | 工具**业务逻辑**：注册 + 逐个执行（含一次真实 `dotnet build`）、`mode=docs` 判定的三类反例、`needScreenshots` 兜底、`kirara_docsync` 的变化定性、发布链路（三端 `release_notes` + `dryRun` 计划 + 一个**合成 git 仓库**钉住提交分类与去重规则）、实时视觉环的闭环判据与接线（未闭环时 start/verify/summary 是否点名、配了 `uiMcp*` 才注册 MCP） | ✗ 假 `ctx.tools` |
 | `deploy.mjs` | **部署形态**：profile 副本 == 源码、profile 里无宿主包副本 | ✗ 只做文件/清单断言 |
 | `mount-check.mjs` | **解析归层**：复现 `routeScoped` 的两锚点判定 + 清单形态 | ✗ 模拟判定 |
-| `contract-test.mjs` | **真实调度链路**：真 `cordis.Context` + 真 `ToolRuntime`，逐个 `prepare()`。⚠️ **本机宿主上已整段失效** —— 它查的 `TOOL_RUNTIME_SCHEDULER` 从 0.2.2-rc.1 起不再导出，见 [事故六](troubleshooting.md) | ✓ 全真（但取执行器的方式过期） |
-| `host-dispatch.mjs` | **真宿主派发**（顶 `contract-test` 的位置）：真 `Context` + `ToolsService` + `@deepseek-ai/dsh-tool-executor-native`，把 11 个工具挨个派发，含 iOS 分支（`target=ios` 的 `macCommands`、media 的 iOS 验证清单、`profile` 的 `ios` 块）与分章文档的 `map` / `section` / 章节插入计划分支，`kirara_start` 的 `detail=full` / `detail=route` 两条返回形状，`kirara_handoff` 的 open / close 两条路（`handoffDir` 指到临时目录，不写真实工作区），以及 `kirara_ui` 的 plan/status/review 三个分支 | ✓ 全真（**现行** API） |
+| `contract-test.mjs` | 通过原生注册表验证 11 个工具的注册、参数、视图和返回值。构建夹具在临时目录运行。 | ✓ |
+| `host-dispatch.mjs` | 加载 `dsh-tool-registry-native`，用 `ToolsService.execute` 检查返回值。加 `--smoke` 只查询项目和文档。 | ✓ |
 | `doc-layer-test.mjs` | **分章文档层**：临时工作区造「单卷 99」与「多卷 99」两种形态，断言发现规则、map/search/section、frontmatter.files 选章、既有/新增小节、BUG 修复不新开小节、历史编号 +1、00 索引提示、结构审计 | ✗ 假 `ctx.tools` |
 | `handoff-test.mjs` | **外部交接**：临时工作区造一个「够真」的 `Kirara_Media`，断言 brief 九节齐全且都有正文、含**本机平台**的构建命令与 `SAFETY_RULES`、`inline` 两条返回预算、回执的两种形态（裸 JSON / ```json 围栏）、缺必填项拒收且不写 `report.json`、缺失截图点名、`runId` 路径穿越被拒、连续 `open` 不覆盖；0.5.0 起再加：三道门禁（交接窗口 / 需求原文冲突 / 工作区根不一致）、截图逐字节重复、`build=skipped` 却复跑通过、`blocked` 缺 `blockedBy`、`latest.json` 增补字段、显式 mode 的判定依据 | ✗ 假 `ctx.tools` |
 | `cache-budget.mjs` | **前缀缓存预算**：工具目录逐字节稳定 + 描述无易变内容 + 每个工具的返回值不超预算 + `kirara_ui` 的环语义（采纳截图编号、未修项不算闭环、零截图不算闭环） | ✗ 假 `ctx.tools`（含一次假 `gradlew` / `gradlew.bat` 真派发） |
@@ -176,7 +162,7 @@ node scripts\doc-layer-test.mjs  # 分章文档层回归（发现 / map / search
 node scripts\handoff-test.mjs    # 外部交接回归（brief 九节 / 预算 / 回执校验 / 路径穿越）
 node scripts\host-dispatch.mjs --host <宿主 node_modules>   # 真宿主派发（含 iOS、detail=route 与 handoff）
 node scripts\mount-check.mjs     # 挂载路径检查（内部会串 contract-test.mjs）
-node scripts\contract-test.mjs   # 真实契约测试（本机宿主上已失效，见事故六）
+node scripts\contract-test.mjs   # DSH 0.3 原生注册与调用测试
 node scripts\cache-budget.mjs    # 前缀缓存预算回归（改 description / 输出预算后必跑）
 npm test                      # 单测（交接窗口 / 方案 A / MCP / 工作区根 / setup CLI）
 npm run fixtures              # 上面这些无宿主依赖的夹具一次跑完（含内核一致性）
@@ -211,76 +197,17 @@ npm run fixtures              # 上面这些无宿主依赖的夹具一次跑完
 40 个项目的合同实测 2443 —— 超过 `narrativeHardCap` 时按截断提示收口，不会无限膨胀。
 往 `steps` 里再加一条就会红，这是有意的 —— 流程说明每次调用都会重放进上下文，它是最该被盯住的一段。
 
-### 为什么 `contract-test.mjs` 才是关键
+### 用实际宿主验证工具调用
 
-`selftest.mjs` 用假的 `ctx.tools.register`，**从不经过宿主的 `ToolRuntime`** —— 这正是
-「自测全绿、真机全崩」的盲区。`contract-test.mjs` 补上这一环：
+`DSH_HOST_NODE_MODULES` 应指向宿主提供的 `node_modules`。在 macOS 的 EduWork-ECNU 上，可在仓库根执行以下命令。
 
-```text
-=== 2. 真实 cordis Context + ToolRuntime ===
-  ✓ ToolRuntime 已作为 ctx.tools 服务挂载
-  ✓ TOOL_RUNTIME_SCHEDULER 可解析且带 prepare()
-=== 3. 加载插件并 apply() ===
-  ✓ apply(ctx, config) 未抛异常
-  ✓ 真实 ToolRuntime 里找到全部 11 个 kirara_* 定义
-=== 4. 真实调度器 prepare()（每个工具） ===
-  ✓ kirara_start: prepare → dispatch      arguments = {"request":"…"}
-  ✓ kirara_profile: prepare → dispatch    arguments = {}
-  …
-=== 5. presentCall() 视图形状 ===
-  ✓ 十一个全部 card=generic / title 非空 / kind ∈ ToolCallKind
-=== 6. 完整链路 prepare → dispatch → finish（kirara_profile） ===
-  ✓ 工具体执行成功（isError 非 true）
-=== 6.5 工具返回值 lossless JSON 边界（11 个工具真派发） ===
-  ✓ 返回值可被宿主接受
-  ✓ kirara_build 构建成功但无 APK: 返回值为 lossless JSON    exit=0、无产物 ⇒ artifact 必须省略而不是 undefined
-  ✓ kirara_verify full 无截图（screenshotReview 必须整体省略）: 通过
-  ✓ kirara_start @ 提及类请求: 未降级为 small       mode=full
-  ✓ lib/impl.js 没有「显式赋 undefined」的返回字段
-=== 6.6 端到端真构建 kirara_build api（可选，加 --live-build） ===
-  ✓ 真实 api 构建经宿主返回      ✅ 构建成功 — api  (1.4s, exit=0)
-=== 6.7 发布链路端到端（假发布脚本 + 真实文件系统） ===
-  ✓ desktop 产物已按 _v<版本> 命名并落到输出目录   Kirara_Server_Studio_Setup_x64_v1.6.6.exe
-  ✓ desktop 校验码是 sha256sum 格式（HASH *文件名）
-  ✓ README 本轮没更新过时：发布被门禁拦下
-  ✓ README 改动提交进本轮区间后自动放行（无需 force）
-  ✓ media 脚本没留校验码时由插件补写，不出现半成品
-  ✓ media 校验码与实际不符时判定失败
-=== 7. 模块身份唯一性 ===
-  ✓ profile 里没有 dsh-tools 副本        ✓ profile 的 @deepseek-ai/ 为空
+```sh
+export DSH_HOST_NODE_MODULES=/Applications/EduWork-ECNU.app/Contents/Resources/product/d/node_modules
+node scripts/contract-test.mjs --from source
+node scripts/host-dispatch.mjs --from source --smoke
 ```
 
-它通过 `scripts/host-interception.mjs`（Node 的 `module.register` 解析钩子）复现了宿主的拦截语义：
-宿主作用域内的包名一律指向宿主那一份，本地候选不参与 —— 这正是 `routeScoped` 在「无物理候选」时的行为。
-**被测入口默认是 profile 里已部署的副本**，不是源码树。
-
-第 6.5 节用**临时 workspaceRoot + 假 `gradlew.bat`** 把 `kirara_build` 真派发一遍
-（毫秒级、不碰任何真实工具链），因为「构建完成但没有产物」正是 media 的真实失败面。
-它同时把其他 6 个工具也真派发一次 —— 返回值边界是全工具的共性约束。
-
-### ⚠️ 这份夹具在 0.2.2-rc.1 起的宿主上会整段红
-
-上面第 2 节的两行 `TOOL_RUNTIME_SCHEDULER 可解析且带 prepare()` 就是分水岭：宿主把执行路径改成了
-`ToolsService.setExecutor()` + `@deepseek-ai/dsh-tool-executor-native`，那个符号不再导出 ⇒
-`ctx.tools[TOOL_RUNTIME_SCHEDULER]` 恒为 `undefined`，后面所有 `prepare()` 全崩。
-**还原 `lib/impl.js` 到 HEAD 也一样红**，所以它不是插件回归。诊断与处理见
-[troubleshooting 事故六](troubleshooting.md)。
-
-该位置现在由 `host-dispatch.mjs` 顶替（现行 API，真派发）：
-
-```text
-=== 被测对象 ===
-  插件入口  : …\profiles\desktop-017\node_modules\@kirara\dsh-plugin-kirara-dev\lib\impl.js（profile 已部署副本）
-  宿主包目录: …\EduWork-ECNU\resources\product\d\node_modules
-  ✓ 真实 cordis Context + ToolsService + native 执行器已就位
-
-=== 真宿主派发 14 次（含 iOS 与分章文档分支）===
-  ✓ kirara_profile({"project":"media"}): 宿主接受返回值
-  ✓ kirara_build({"project":"media","target":"ios-klib"}): 宿主接受返回值
-      ❌ 构建失败 — media(ios-klib)  (0.1s, exit=9009)      ← 本机没 JDK；业务失败，契约仍成立
-  …
-✅ 真宿主全部接受（可选键均按条件展开，无显式 undefined）
-```
+部署后，设置 `DSH_PROFILE_DIR` 并运行 `node scripts/mount-check.mjs`。测试会检查真实安装目录和模块解析，随后用 `ToolsService.setRoot(new NativeToolRegistry())` 挂载注册表，通过 `execute` 派发工具。Windows 发布脚本夹具只在 Windows 下执行。完整的 `host-dispatch.mjs` 会调用真实构建和设备工具，日常检查可先用 `--smoke`。
 
 ## `selftest.mjs` 输出样例
 
@@ -353,9 +280,7 @@ ok = true  exit = 0  duration = 2.3s
 
 **改完在任何会话里都建议先跑一遍五条夹具**：`selftest` 抓业务逻辑、`doc-layer-test` 抓分章文档的
 发现/选章/插入计划、`cache-budget` 抓前缀缓存与输出预算、`host-dispatch` 抓「真宿主接受返回值」、
-`contract-test --from source` 抓调度链路契约（本机宿主上这份因 `TOOL_RUNTIME_SCHEDULER` 已废弃而整段失败
-—— 见 [troubleshooting 事故六](troubleshooting.md#事故六contract-test-在本机宿主上整段失败与插件改动无关)，
-用 `host-dispatch` 顶它的位置）。前四条都过再部署，能省掉一轮「重启 DSH 才发现又崩了」。
+`contract-test --from source` 检查原生注册和工具调用。通过后再部署。
 
 ```powershell
 node --no-warnings scripts/selftest.mjs
